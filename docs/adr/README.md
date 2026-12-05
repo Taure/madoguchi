@@ -26,3 +26,4 @@ with a new one.
 | [0005](0005-prompts.md) | Prompts |
 | [0006](0006-tool-enrichments.md) | Tool enrichments: annotations, structured output, rich content |
 | [0007](0007-protocol-2025-11-25.md) | Target protocol revision 2025-11-25 with version negotiation |
+| [0008](0008-server-notifications.md) | Server-to-client notifications over a GET event stream |

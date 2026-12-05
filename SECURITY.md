@@ -16,6 +16,10 @@ enforces the MCP Streamable HTTP security and interop MUSTs:
   an unsupported revision gets `400`.
 - **Accept negotiation.** A present `Accept` that does not admit
   `application/json` gets `406`.
+- **Notification streams.** Off unless the server sets `notifications`. A GET
+  stream passes the same `Origin` and protocol-version checks, must accept
+  `text/event-stream` (else `406`), and each node holds at most `max_streams`
+  open (else `503`), so a flood of GETs cannot hold unbounded processes.
 
 Client-facing error bodies are generic; rejection details are logged via
 `?LOG_*` reports and never leaked to the client. A token-verification seam for
