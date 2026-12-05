@@ -15,8 +15,8 @@ GET opens a server-to-client event stream when the server sets
 `text/event-stream`, and the stream then carries every notification
 `madoguchi:notify/2` sends to its group, plus a keepalive comment when idle.
 The stream lasts until the client disconnects or `max_stream_age` passes.
-Per node a group holds at most `max_streams` open and one peer address at
-most `max_streams_per_peer`; beyond either a GET gets `503`. Without `notifications`,
+Per node a group holds at most `max_streams` open, and one peer address at
+most `max_streams_per_peer` of those; beyond either a GET gets `503`. Without `notifications`,
 and for any other method, the answer is `405`.
 
 A route mounted by hand on a listener of its own must set
@@ -42,18 +42,24 @@ HTTP-header concerns.
 
 -export([init/2, listen/3]).
 
+-define(LOG_INTERVAL, 10000).
+
 -type state() :: madoguchi:server() | {madoguchi:server(), madoguchi:http_opts()}.
+-type stream() :: #{
+    keepalive := pos_integer(), deadline := integer(), refs := #{reference() => pid()}
+}.
 
 -spec init(cowboy_req:req(), state()) -> {ok, cowboy_req:req(), state()}.
 init(Req0, State) ->
     {Server, Opts} = unpack(State),
-    Req =
-        case cowboy_req:method(Req0) of
-            ~"POST" -> guarded_post(Req0, Server, Opts);
-            ~"GET" when is_map_key(notifications, Server) -> guarded_get(Req0, Server, Opts);
-            _ -> cowboy_req:reply(405, #{~"allow" => allowed(Server)}, ~"", Req0)
-        end,
-    {ok, Req, State}.
+    case cowboy_req:method(Req0) of
+        ~"POST" ->
+            {ok, guarded_post(Req0, Server, Opts), State};
+        ~"GET" when is_map_key(notifications, Server) ->
+            guarded_get(Req0, Server, Opts, State);
+        _ ->
+            {ok, cowboy_req:reply(405, #{~"allow" => allowed(Server)}, ~"", Req0), State}
+    end.
 
 allowed(#{notifications := _}) -> ~"GET, POST";
 allowed(_Server) -> ~"POST".
@@ -78,10 +84,10 @@ run_checks(Req, Opts) ->
             Error
     end.
 
-guarded_get(Req0, Server, Opts) ->
+guarded_get(Req0, Server, Opts, State) ->
     case get_checks(Req0, Opts) of
-        ok -> open_stream(Req0, Server, Opts);
-        {error, Code, Message} -> reject(Code, Message, Req0)
+        ok -> open_stream(Req0, Server, Opts, State);
+        {error, Code, Message} -> {ok, reject(Code, Message, Req0), State}
     end.
 
 get_checks(Req, Opts) ->
@@ -101,7 +107,7 @@ check_event_stream(Req) ->
         _ -> ok
     end.
 
-open_stream(Req0, #{notifications := Notifications} = Server, Opts) ->
+open_stream(Req0, #{notifications := Notifications} = Server, Opts, State) ->
     case madoguchi:stream_opts(Opts) of
         {ok, Limits} ->
             Group = maps:get(group, Notifications, maps:get(name, Server)),
@@ -111,13 +117,13 @@ open_stream(Req0, #{notifications := Notifications} = Server, Opts) ->
                 {{peer, Group, Peer}, maps:get(max_streams_per_peer, Limits)}
             ],
             case acquire(Wanted) of
-                {ok, Deps} -> stream(Req0, Notifications, Group, Limits, Deps);
-                full -> reject(503, ~"Too many open streams", Req0);
-                down -> reject(503, ~"Notifications unavailable", Req0)
+                {ok, Deps} -> stream(Req0, Notifications, Group, Limits, Deps, State);
+                full -> {ok, reject(503, ~"Too many open streams", Req0), State};
+                down -> {ok, reject(503, ~"Notifications unavailable", Req0), State}
             end;
         {error, Bad} ->
-            ?LOG_ERROR(#{event => mcp_stream_bad_option, option => Bad}),
-            reject(500, ~"Notifications misconfigured", Req0)
+            log_limited(bad_option, #{event => mcp_stream_bad_option, option => Bad}),
+            {ok, reject(500, ~"Notifications misconfigured", Req0), State}
     end.
 
 acquire(Wanted) ->
@@ -130,59 +136,89 @@ acquire(Wanted) ->
                 exit:_ -> down
             end;
         _ ->
-            ?LOG_ERROR(#{event => mcp_stream_scope_down}),
+            log_limited(scope_down, #{event => mcp_stream_scope_down}),
             down
     end.
 
-stream(Req0, Notifications, Group, #{keepalive := Keepalive, max_stream_age := Age}, Deps) ->
-    _ = [erlang:monitor(process, Pid) || Pid <- Deps],
+stream(Req0, Notifications, Group, #{keepalive := Keepalive, max_stream_age := Age}, Deps, State) ->
+    Refs = #{erlang:monitor(process, Pid) => Pid || Pid <- Deps},
     ok = pg:join(madoguchi:scope(), {stream, Group}, self()),
     Req = cowboy_req:stream_reply(
         200, #{~"content-type" => ~"text/event-stream", ~"cache-control" => ~"no-cache"}, Req0
     ),
     _ = [
-        ok = cowboy_req:stream_body(
-            event(json:encode(#{jsonrpc => ~"2.0", method => Method})), nofin, Req
-        )
+        ok = send(iolist_to_binary(json:encode(#{jsonrpc => ~"2.0", method => Method})), Req)
      || Method <- maps:get(on_open, Notifications, [])
     ],
-    ?MODULE:listen(Req, Keepalive, erlang:monotonic_time(millisecond) + Age).
+    Stream = #{
+        keepalive => Keepalive,
+        deadline => erlang:monotonic_time(millisecond) + Age,
+        refs => Refs
+    },
+    ?MODULE:listen(Req, Stream, State).
 
 -doc false.
--spec listen(cowboy_req:req(), pos_integer(), integer()) -> cowboy_req:req().
-listen(Req, Keepalive, Deadline) ->
+-spec listen(cowboy_req:req(), stream(), State) -> {ok, cowboy_req:req(), State}.
+listen(Req, #{keepalive := Keepalive, deadline := Deadline, refs := Refs} = Stream, State) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Left when Left =< 0 ->
-            finish(Req);
+            finish(Req, State);
         Left ->
             receive
                 {madoguchi_notify, Data} when is_binary(Data) ->
                     ok = send(Data, Req),
-                    ?MODULE:listen(Req, Keepalive, Deadline);
-                {'DOWN', _Ref, process, _Pid, _Reason} ->
-                    finish(Req)
+                    ?MODULE:listen(Req, Stream, State);
+                {'DOWN', Ref, process, _Pid, _Reason} when is_map_key(Ref, Refs) ->
+                    finish(Req, State);
+                _Other ->
+                    ?MODULE:listen(Req, Stream, State)
             after min(Keepalive, Left) ->
                 ok =
                     case Left > Keepalive of
                         true -> cowboy_req:stream_body(~": keepalive\n\n", nofin, Req);
                         false -> ok
                     end,
-                ?MODULE:listen(Req, Keepalive, Deadline)
+                ?MODULE:listen(Req, Stream, State)
             end
     end.
 
-finish(Req) ->
+finish(Req, State) ->
     ok = cowboy_req:stream_body(~"", fin, Req),
-    Req.
+    {ok, Req, State}.
 
 send(Data, Req) ->
     case binary:match(Data, [~"\r", ~"\n"]) of
-        nomatch -> cowboy_req:stream_body(event(Data), nofin, Req);
+        nomatch -> cowboy_req:stream_events(#{event => ~"message", data => Data}, nofin, Req);
         _ -> ok
     end.
 
-event(Data) ->
-    [~"event: message\ndata: ", Data, ~"\n\n"].
+-doc """
+Log at most once per interval for each `Key`, with how many were held back
+since the last report, so a request flood cannot flood the log.
+""".
+log_limited(Key, Report) ->
+    Counter = counter(Key),
+    Now = erlang:monotonic_time(millisecond),
+    Last = atomics:get(Counter, 1),
+    case
+        Now - Last >= ?LOG_INTERVAL andalso atomics:compare_exchange(Counter, 1, Last, Now) =:= ok
+    of
+        true ->
+            ?LOG_ERROR(Report#{suppressed => atomics:exchange(Counter, 2, 0)});
+        false ->
+            atomics:add(Counter, 2, 1)
+    end.
+
+counter(Key) ->
+    case persistent_term:get({?MODULE, Key}, undefined) of
+        undefined ->
+            Counter = atomics:new(2, [{signed, true}]),
+            ok = atomics:put(Counter, 1, erlang:monotonic_time(millisecond) - ?LOG_INTERVAL),
+            ok = persistent_term:put({?MODULE, Key}, Counter),
+            Counter;
+        Counter ->
+            Counter
+    end.
 
 check_origin(Req, Opts) ->
     case cowboy_req:header(~"origin", Req) of

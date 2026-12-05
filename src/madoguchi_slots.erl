@@ -7,7 +7,8 @@ when it exits. One process serialises every check, so a burst of requests
 cannot pass a limit together.
 
 Refusals are logged at most once per interval, with how many were refused
-since the last report.
+since the last report; refusals held back are reported when the interval
+ends, even if no more come.
 """.
 -behaviour(gen_server).
 
@@ -19,7 +20,10 @@ since the last report.
 -define(LOG_INTERVAL, 10000).
 
 -type state() :: #{
-    counts := #{term() => pos_integer()}, refused := non_neg_integer(), logged := integer()
+    counts := #{term() => pos_integer()},
+    refused := non_neg_integer(),
+    logged := integer(),
+    flush := boolean()
 }.
 
 -spec start_link() -> gen_server:start_ret().
@@ -44,7 +48,10 @@ count(Key) ->
 -spec init([]) -> {ok, state()}.
 init([]) ->
     {ok, #{
-        counts => #{}, refused => 0, logged => erlang:monotonic_time(millisecond) - ?LOG_INTERVAL
+        counts => #{},
+        refused => 0,
+        logged => erlang:monotonic_time(millisecond) - ?LOG_INTERVAL,
+        flush => false
     }}.
 
 -spec handle_call(term(), gen_server:from(), state()) -> {reply, term(), state()}.
@@ -73,6 +80,11 @@ handle_info({{'DOWN', Keys}, _Ref, process, _Pid, _Reason}, #{counts := Counts} 
     is_list(Keys)
 ->
     {noreply, State#{counts := release(Keys, Counts)}};
+handle_info(flush, #{refused := 0} = State) ->
+    {noreply, State#{flush := false}};
+handle_info(flush, #{refused := Refused} = State) ->
+    ?LOG_WARNING(#{event => mcp_stream_limit, refused => Refused}),
+    {noreply, State#{refused := 0, logged := erlang:monotonic_time(millisecond), flush := false}};
 handle_info(_Msg, State) ->
     {noreply, State}.
 
@@ -84,12 +96,15 @@ release([Key | Rest], Counts) ->
         N -> release(Rest, Counts#{Key := N - 1})
     end.
 
-refused(Full, #{refused := Refused, logged := Logged} = State) ->
+refused(Full, #{refused := Refused, logged := Logged, flush := Flush} = State) ->
     Now = erlang:monotonic_time(millisecond),
     case Now - Logged >= ?LOG_INTERVAL of
         true ->
             ?LOG_WARNING(#{event => mcp_stream_limit, refused => Refused + 1, full => Full}),
             State#{refused := 0, logged := Now};
+        false when Flush ->
+            State#{refused := Refused + 1};
         false ->
-            State#{refused := Refused + 1}
+            _ = erlang:send_after(Logged + ?LOG_INTERVAL - Now, self(), flush),
+            State#{refused := Refused + 1, flush := true}
     end.

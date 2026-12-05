@@ -4,6 +4,8 @@
 -define(A, madoguchi_test_notify_a).
 -define(B, madoguchi_test_notify_b).
 -define(C, madoguchi_test_notify_c).
+-define(D, madoguchi_test_notify_d).
+-define(HANDLER, madoguchi_http_handler).
 
 server(Name) ->
     #{
@@ -23,6 +25,9 @@ notify_test_() ->
             {timeout, 30, ?_test(cap_holds_under_burst(Ports))},
             ?_test(peer_is_capped(Ports)),
             ?_test(stream_ends_at_max_age(Ports)),
+            ?_test(custom_group_routes(Ports)),
+            {timeout, 30, ?_test(survives_two_code_loads(Ports))},
+            {timeout, 30, ?_test(streams_end_when_slots_restart(Ports))},
             ?_test(bad_options_refused())
         ]
     end}.
@@ -38,10 +43,17 @@ setup() ->
     {ok, _} = madoguchi:start_http(server(~"notify-c"), #{
         port => 0, ref => ?C, max_stream_age => 300
     }),
-    #{a => ranch:get_port(?A), b => ranch:get_port(?B), c => ranch:get_port(?C)}.
+    Custom = (server(~"notify-d"))#{notifications => #{group => {test, custom}}},
+    {ok, _} = madoguchi:start_http(Custom, #{port => 0, ref => ?D}),
+    #{
+        a => ranch:get_port(?A),
+        b => ranch:get_port(?B),
+        c => ranch:get_port(?C),
+        d => ranch:get_port(?D)
+    }.
 
 cleanup(_Ports) ->
-    [ok = madoguchi:stop_http(Ref) || Ref <- [?A, ?B, ?C]],
+    [ok = madoguchi:stop_http(Ref) || Ref <- [?A, ?B, ?C, ?D]],
     ok.
 
 capability_advertised(#{a := Port}) ->
@@ -61,9 +73,13 @@ stream_carries_notifications(#{a := Port}) ->
     ok = slots(~"notify-a", 1),
     [Pid] = pg:get_members(madoguchi:scope(), {stream, ~"notify-a"}),
     Pid ! {madoguchi_notify, ~"{\"a\":1}\n\nevent: forged"},
+    Pid ! {madoguchi_notify, ~"{\"a\":1}\revent: forged"},
+    Pid ! unexpected,
+    Pid ! {'DOWN', make_ref(), process, self(), gone},
     ok = madoguchi:notify(~"notify-a", ~"notifications/resources/list_changed"),
-    {ok, B3} = until(Sock, ~"notifications/resources/list_changed", B2),
-    ?assertEqual(nomatch, binary:match(<<B2/binary, B3/binary>>, ~"forged")),
+    {ok, Before, B3} = upto(Sock, ~"notifications/resources/list_changed", B2),
+    ?assertEqual(nomatch, binary:match(Before, ~"forged")),
+    ?assertEqual({message_queue_len, 0}, process_info(Pid, message_queue_len)),
     ok = madoguchi:tools_changed(~"notify-a"),
     {ok, B4} = until(Sock, ~"notifications/tools/list_changed", B3),
     ?assertMatch({ok, _}, until(Sock, ~": keepalive", B4)),
@@ -125,6 +141,66 @@ stream_ends_at_max_age(#{c := Port}) ->
     ok = slots(~"notify-c", 0),
     gen_tcp:close(Sock).
 
+custom_group_routes(#{d := Port}) ->
+    Sock = open(Port, []),
+    {ok, B1} = until(Sock, ~"200 OK", ~""),
+    ok = slots({test, custom}, 1),
+    ok = madoguchi:notify(~"notify-d", ~"notifications/by_name"),
+    ok = madoguchi:notify({test, custom}, ~"notifications/by_group"),
+    {ok, Before, _} = upto(Sock, ~"notifications/by_group", B1),
+    ?assertEqual(nomatch, binary:match(Before, ~"by_name")),
+    ok = gen_tcp:close(Sock),
+    ok = slots({test, custom}, 0).
+
+survives_two_code_loads(#{a := Port}) ->
+    Sock = open(Port, []),
+    {ok, B1} = until(Sock, ~"200 OK", ~""),
+    ok = slots(~"notify-a", 1),
+    Last = reload(Sock, B1, 2),
+    ?assert(code:soft_purge(?HANDLER)),
+    ok = madoguchi:tools_changed(~"notify-a"),
+    ?assertMatch({ok, _}, until(Sock, ~"notifications/tools/list_changed", Last)),
+    ok = gen_tcp:close(Sock),
+    ok = slots(~"notify-a", 0).
+
+reload(_Sock, Acc, 0) ->
+    Acc;
+reload(Sock, Acc, N) ->
+    {?HANDLER, Bin, File} = code:get_object_code(?HANDLER),
+    ?assert(code:soft_purge(?HANDLER)),
+    {module, ?HANDLER} = code:load_binary(?HANDLER, File, Bin),
+    Method = <<"notifications/load_", (integer_to_binary(N))/binary>>,
+    ok = madoguchi:notify(~"notify-a", Method),
+    {ok, Rest} = until(Sock, Method, Acc),
+    reload(Sock, Rest, N - 1).
+
+streams_end_when_slots_restart(#{a := Port}) ->
+    Sock = open(Port, []),
+    {ok, B1} = until(Sock, ~"200 OK", ~""),
+    ok = slots(~"notify-a", 1),
+    Old =
+        case whereis(madoguchi_slots) of
+            Pid when is_pid(Pid) -> Pid
+        end,
+    exit(Old, kill),
+    ?assertMatch({ok, _}, until(Sock, ~"\r\n0\r\n\r\n", B1)),
+    ok = gen_tcp:close(Sock),
+    ok = restarted(Old, 100),
+    Again = open(Port, []),
+    ?assertMatch({ok, _}, until(Again, ~"200 OK", ~"")),
+    ok = slots(~"notify-a", 1),
+    ok = gen_tcp:close(Again),
+    ok = slots(~"notify-a", 0).
+
+restarted(Old, Tries) when Tries > 0 ->
+    case {whereis(madoguchi_slots), whereis(madoguchi:scope())} of
+        {New, Scope} when is_pid(New), New =/= Old, is_pid(Scope) ->
+            ok;
+        _ ->
+            timer:sleep(20),
+            restarted(Old, Tries - 1)
+    end.
+
 bad_options_refused() ->
     ?assertEqual(
         {error, {bad_option, keepalive}},
@@ -133,6 +209,19 @@ bad_options_refused() ->
     ?assertEqual(
         {error, {bad_option, max_streams}},
         madoguchi:start_http(server(~"x"), #{port => 0, ref => bad, max_streams => 0})
+    ),
+    ?assertEqual(
+        {error, {bad_option, max_streams_per_peer}},
+        madoguchi:start_http(server(~"x"), #{port => 0, ref => bad, max_streams_per_peer => 0})
+    ),
+    ?assertEqual(
+        {error, {bad_option, max_stream_age}},
+        madoguchi:start_http(server(~"x"), #{port => 0, ref => bad, max_stream_age => 0})
+    ),
+    ?assertEqual({error, keepalive}, madoguchi:stream_opts(#{keepalive => ~"25000"})),
+    ?assertEqual({error, max_stream_age}, madoguchi:stream_opts(#{max_stream_age => 1.5})),
+    ?assertMatch(
+        {ok, #{keepalive := 25000, max_streams_per_peer := 4}}, madoguchi:stream_opts(#{})
     ).
 
 decode(Body) when is_binary(Body) ->
@@ -163,6 +252,19 @@ until(Sock, Pattern, Acc) ->
             end;
         {At, Len} ->
             {ok, binary:part(Acc, At + Len, byte_size(Acc) - At - Len)}
+    end.
+
+upto(Sock, Pattern, Acc) ->
+    case binary:match(Acc, Pattern) of
+        nomatch ->
+            case gen_tcp:recv(Sock, 0, 2000) of
+                {ok, Data} when is_binary(Data) ->
+                    upto(Sock, Pattern, <<Acc/binary, Data/binary>>);
+                {error, _} = Error ->
+                    Error
+            end;
+        {At, Len} ->
+            {ok, binary:part(Acc, 0, At), binary:part(Acc, At + Len, byte_size(Acc) - At - Len)}
     end.
 
 slots(Group, N) ->
