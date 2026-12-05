@@ -91,6 +91,9 @@ carries `structuredContent`. Content is not limited to text - build blocks with
 - **stdio (local launch):** `madoguchi_stdio:start/1` runs a newline-delimited
   JSON-RPC loop over stdin/stdout - the transport a client uses when it launches
   the server as a subprocess.
+- **Notifications:** with `notifications` in the server definition, a client
+  can hold a GET event stream open and `madoguchi:tools_changed/1` tells it to
+  refetch `tools/list` (see the guide).
 - **Inside your app:** mount `madoguchi_http_handler` as a route on your own Cowboy
   listener, or call `madoguchi:dispatch/2` from a Nova controller / Plug. The
   [getting-started guide](docs/getting-started.md) shows the Nova pattern.

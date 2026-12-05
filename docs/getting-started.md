@@ -175,6 +175,44 @@ Server = #{name => ~"calculator", version => ~"1.0.0",
 `{ok, Description, [message()]}`, or `{error, binary()}`; build messages with
 `madoguchi_prompt:user/1`, `assistant/1`, or `message/2`.
 
+## Telling clients the tools changed
+
+Clients fetch `tools/list` once and keep it. If your tool set can change
+while they are connected (a hot code load, a deploy), turn on notifications:
+
+```erlang
+Server = #{
+    name => ~"calculator",
+    version => ~"1.0.0",
+    tools => [add_tool],
+    notifications => #{on_open => [~"notifications/tools/list_changed"]}
+}.
+```
+
+The server now advertises `tools.listChanged`, and a client may open an event
+stream with a GET on the endpoint. After a change:
+
+```erlang
+ok = madoguchi:tools_changed(~"calculator").
+```
+
+Every open stream in the group (by default the server's `name`) gets
+`notifications/tools/list_changed`, and the client refetches the list.
+`on_open` sends the same notification as each stream opens, so a client that
+reconnects after a restart refetches too. `madoguchi:notify/2` sends any other
+notification method.
+
+Streams need the `madoguchi` application running (it owns the `pg` scope
+they join); listing `madoguchi` in your app's `applications` starts it.
+`start_http/2` takes `keepalive` (ms between keepalive comments, default
+25000), `max_streams` (per group per node, default 100),
+`max_streams_per_peer` (per peer address, default 4; raise it behind a
+proxy) and `max_stream_age` (ms before a stream ends and the client
+reconnects, default one hour). Groups are cluster-wide, so if you host
+several servers name them apart, for example `group => {myapp, ~"calculator"}`. If you mount the handler on
+your own listener, set `reset_idle_timeout_on_send => true` in its protocol
+options so keepalives hold a quiet stream open.
+
 ## Calling it
 
 Any MCP client speaks the same protocol. A raw `tools/call` over HTTP:

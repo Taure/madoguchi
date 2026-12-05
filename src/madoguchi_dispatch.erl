@@ -74,7 +74,11 @@ server_info(Server) ->
     maps:merge(Base, Optional).
 
 capabilities(Server) ->
-    Base = #{tools => #{}},
+    Base =
+        case maps:is_key(notifications, Server) of
+            true -> #{tools => #{listChanged => true}};
+            false -> #{tools => #{}}
+        end,
     WithResources = maybe_cap(resources, Server, Base),
     maybe_cap(prompts, Server, WithResources).
 

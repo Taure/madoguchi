@@ -3,6 +3,7 @@
         "MCP server framework for the BEAM - expose Erlang services as Model Context Protocol tools"},
     {vsn, "git"},
     {registered, []},
+    {mod, {madoguchi_app, []}},
     {applications, [kernel, stdlib, cowboy]},
     {env, []},
     {modules, []},

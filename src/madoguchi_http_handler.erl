@@ -8,8 +8,20 @@ route with the server definition as the handler state:
 ```
 
 POST reads the JSON-RPC body, calls `madoguchi:dispatch/2`, and replies
-`200 application/json` with the response or `202` for a notification. Other
-methods get `405`.
+`200 application/json` with the response or `202` for a notification.
+
+GET opens a server-to-client event stream when the server sets
+`notifications` (see `t:madoguchi:notifications/0`): the request must accept
+`text/event-stream`, and the stream then carries every notification
+`madoguchi:notify/2` sends to its group, plus a keepalive comment when idle.
+The stream lasts until the client disconnects or `max_stream_age` passes.
+Per node a group holds at most `max_streams` open and one peer address at
+most `max_streams_per_peer`; beyond either a GET gets `503`. Without `notifications`,
+and for any other method, the answer is `405`.
+
+A route mounted by hand on a listener of its own must set
+`reset_idle_timeout_on_send => true` (or a long `idle_timeout`) in the
+listener's protocol options, or the listener closes a quiet stream.
 
 The handler enforces the spec's interop and security MUSTs before dispatching:
 
@@ -28,7 +40,7 @@ HTTP-header concerns.
 
 -include_lib("kernel/include/logger.hrl").
 
--export([init/2]).
+-export([init/2, listen/3]).
 
 -type state() :: madoguchi:server() | {madoguchi:server(), madoguchi:http_opts()}.
 
@@ -38,9 +50,13 @@ init(Req0, State) ->
     Req =
         case cowboy_req:method(Req0) of
             ~"POST" -> guarded_post(Req0, Server, Opts);
-            _ -> cowboy_req:reply(405, #{~"allow" => ~"POST"}, ~"", Req0)
+            ~"GET" when is_map_key(notifications, Server) -> guarded_get(Req0, Server, Opts);
+            _ -> cowboy_req:reply(405, #{~"allow" => allowed(Server)}, ~"", Req0)
         end,
     {ok, Req, State}.
+
+allowed(#{notifications := _}) -> ~"GET, POST";
+allowed(_Server) -> ~"POST".
 
 unpack({Server, Opts}) when is_map(Server), is_map(Opts) -> {Server, Opts};
 unpack(Server) when is_map(Server) -> {Server, #{}}.
@@ -62,6 +78,112 @@ run_checks(Req, Opts) ->
             Error
     end.
 
+guarded_get(Req0, Server, Opts) ->
+    case get_checks(Req0, Opts) of
+        ok -> open_stream(Req0, Server, Opts);
+        {error, Code, Message} -> reject(Code, Message, Req0)
+    end.
+
+get_checks(Req, Opts) ->
+    case check_origin(Req, Opts) of
+        ok ->
+            case check_event_stream(Req) of
+                ok -> check_protocol_version(Req);
+                Error -> Error
+            end;
+        Error ->
+            Error
+    end.
+
+check_event_stream(Req) ->
+    case binary:match(lower(cowboy_req:header(~"accept", Req)), ~"text/event-stream") of
+        nomatch -> {error, 406, ~"Not Acceptable: client must accept text/event-stream"};
+        _ -> ok
+    end.
+
+open_stream(Req0, #{notifications := Notifications} = Server, Opts) ->
+    case madoguchi:stream_opts(Opts) of
+        {ok, Limits} ->
+            Group = maps:get(group, Notifications, maps:get(name, Server)),
+            {Peer, _} = cowboy_req:peer(Req0),
+            Wanted = [
+                {{streams, Group}, maps:get(max_streams, Limits)},
+                {{peer, Group, Peer}, maps:get(max_streams_per_peer, Limits)}
+            ],
+            case acquire(Wanted) of
+                {ok, Deps} -> stream(Req0, Notifications, Group, Limits, Deps);
+                full -> reject(503, ~"Too many open streams", Req0);
+                down -> reject(503, ~"Notifications unavailable", Req0)
+            end;
+        {error, Bad} ->
+            ?LOG_ERROR(#{event => mcp_stream_bad_option, option => Bad}),
+            reject(500, ~"Notifications misconfigured", Req0)
+    end.
+
+acquire(Wanted) ->
+    case {whereis(madoguchi_slots), whereis(madoguchi:scope())} of
+        {Slots, Scope} when is_pid(Slots), is_pid(Scope) ->
+            try madoguchi_slots:acquire(Wanted) of
+                ok -> {ok, [Slots, Scope]};
+                full -> full
+            catch
+                exit:_ -> down
+            end;
+        _ ->
+            ?LOG_ERROR(#{event => mcp_stream_scope_down}),
+            down
+    end.
+
+stream(Req0, Notifications, Group, #{keepalive := Keepalive, max_stream_age := Age}, Deps) ->
+    _ = [erlang:monitor(process, Pid) || Pid <- Deps],
+    ok = pg:join(madoguchi:scope(), {stream, Group}, self()),
+    Req = cowboy_req:stream_reply(
+        200, #{~"content-type" => ~"text/event-stream", ~"cache-control" => ~"no-cache"}, Req0
+    ),
+    _ = [
+        ok = cowboy_req:stream_body(
+            event(json:encode(#{jsonrpc => ~"2.0", method => Method})), nofin, Req
+        )
+     || Method <- maps:get(on_open, Notifications, [])
+    ],
+    ?MODULE:listen(Req, Keepalive, erlang:monotonic_time(millisecond) + Age).
+
+-doc false.
+-spec listen(cowboy_req:req(), pos_integer(), integer()) -> cowboy_req:req().
+listen(Req, Keepalive, Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Left when Left =< 0 ->
+            finish(Req);
+        Left ->
+            receive
+                {madoguchi_notify, Data} when is_binary(Data) ->
+                    ok = send(Data, Req),
+                    ?MODULE:listen(Req, Keepalive, Deadline);
+                {'DOWN', _Ref, process, _Pid, _Reason} ->
+                    finish(Req)
+            after min(Keepalive, Left) ->
+                ok =
+                    case Left > Keepalive of
+                        true -> cowboy_req:stream_body(~": keepalive\n\n", nofin, Req);
+                        false -> ok
+                    end,
+                ?MODULE:listen(Req, Keepalive, Deadline)
+            end
+    end.
+
+finish(Req) ->
+    ok = cowboy_req:stream_body(~"", fin, Req),
+    Req.
+
+send(Data, Req) ->
+    case binary:match(Data, [~"\r", ~"\n"]) of
+        nomatch -> cowboy_req:stream_body(event(Data), nofin, Req);
+        _ -> ok
+    end.
+
+event(Data) ->
+    [~"event: message\ndata: ", Data, ~"\n\n"].
+
 check_origin(Req, Opts) ->
     case cowboy_req:header(~"origin", Req) of
         undefined ->
@@ -71,7 +193,7 @@ check_origin(Req, Opts) ->
                 true ->
                     ok;
                 false ->
-                    ?LOG_WARNING(#{event => mcp_origin_rejected, origin => Origin}),
+                    ?LOG_WARNING(#{event => mcp_origin_rejected, origin => clip(Origin)}),
                     {error, 403, ~"Forbidden origin"}
             end
     end.
@@ -105,10 +227,21 @@ check_accept(Req) ->
     end.
 
 accepts_json(Accept) ->
-    Lower = string:lowercase(Accept),
+    Lower = lower(Accept),
     binary:match(Lower, ~"application/json") =/= nomatch orelse
         binary:match(Lower, ~"*/*") =/= nomatch orelse
         binary:match(Lower, ~"application/*") =/= nomatch.
+
+clip(Text) when byte_size(Text) > 256 -> binary:part(Text, 0, 256);
+clip(Text) -> Text.
+
+-spec lower(binary() | undefined) -> binary().
+lower(undefined) ->
+    ~"";
+lower(Text) ->
+    case string:lowercase(Text) of
+        Lower when is_binary(Lower) -> Lower
+    end.
 
 check_protocol_version(Req) ->
     case cowboy_req:header(~"mcp-protocol-version", Req) of
