@@ -4,7 +4,8 @@ Date: 2026-06-01
 
 ## Status
 
-Accepted.
+Accepted. The `same_host` Origin check as the DNS-rebinding defence is
+superseded by [ADR 0009](0009-host-allowlist.md).
 
 ## Context
 
