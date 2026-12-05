@@ -62,7 +62,7 @@ handle_line(Line, Server, Write) ->
     case string:trim(Line) of
         ~"" ->
             ok;
-        Trimmed ->
+        Trimmed when is_binary(Trimmed) ->
             case madoguchi:dispatch(Trimmed, Server) of
                 {reply, Response} -> Write(json:encode(Response));
                 noreply -> ok
