@@ -13,9 +13,15 @@ methods get `405`.
 
 The handler enforces the spec's interop and security MUSTs before dispatching:
 
-- **Origin validation** (DNS-rebinding protection): when an `Origin` header is
-  present it must be allowed. By default only same-host origins are accepted;
-  configure `allowed_origins` to permit others. A rejected origin gets `403`.
+- **Host validation** (DNS-rebinding protection): the `Host` header must
+  name an allowed host (`allowed_hosts`: `loopback`, the default for a route
+  mounted by hand, `any`, or a list). A rebound name such as
+  `evil.example` pointing at `127.0.0.1` gets `421`. This check runs first:
+  under rebinding the `Origin` and `Host` headers name the same attacker
+  host, so comparing them proves nothing.
+- **Origin validation**: when an `Origin` header is present it must be
+  allowed. By default only same-host origins are accepted; configure
+  `allowed_origins` to permit others. A rejected origin gets `403`.
 - **`Accept`**: a POST carrying a JSON-RPC request must accept
   `application/json`; otherwise `406`.
 - **`MCP-Protocol-Version`**: on any request other than `initialize`, a present
@@ -52,14 +58,42 @@ guarded_post(Req0, Server, Opts) ->
     end.
 
 run_checks(Req, Opts) ->
-    case check_origin(Req, Opts) of
+    case check_host(Req, Opts) of
         ok ->
-            case check_accept(Req) of
-                ok -> check_protocol_version(Req);
-                Error -> Error
+            case check_origin(Req, Opts) of
+                ok ->
+                    case check_accept(Req) of
+                        ok -> check_protocol_version(Req);
+                        Error -> Error
+                    end;
+                Error ->
+                    Error
             end;
         Error ->
             Error
+    end.
+
+check_host(Req, Opts) ->
+    Host = lower(cowboy_req:host(Req)),
+    case host_allowed(Host, maps:get(allowed_hosts, Opts, loopback)) of
+        true ->
+            ok;
+        false ->
+            ?LOG_WARNING(#{event => mcp_host_rejected, host => clip(Host)}),
+            {error, 421, ~"Misdirected Request"}
+    end.
+
+host_allowed(_Host, any) -> true;
+host_allowed(Host, loopback) -> lists:member(Host, [~"localhost", ~"127.0.0.1", ~"[::1]", ~"::1"]);
+host_allowed(Host, Allowed) when is_list(Allowed) -> lists:member(Host, [lower(A) || A <- Allowed]).
+
+clip(Text) when byte_size(Text) > 256 -> binary:part(Text, 0, 256);
+clip(Text) -> Text.
+
+-spec lower(binary()) -> binary().
+lower(Text) ->
+    case string:lowercase(Text) of
+        Lower when is_binary(Lower) -> Lower
     end.
 
 check_origin(Req, Opts) ->
@@ -105,7 +139,7 @@ check_accept(Req) ->
     end.
 
 accepts_json(Accept) ->
-    Lower = string:lowercase(Accept),
+    Lower = lower(Accept),
     binary:match(Lower, ~"application/json") =/= nomatch orelse
         binary:match(Lower, ~"*/*") =/= nomatch orelse
         binary:match(Lower, ~"application/*") =/= nomatch.

@@ -5,10 +5,17 @@
 The bundled HTTP transport (`madoguchi_http_handler`, `madoguchi:start_http/2`)
 enforces the MCP Streamable HTTP security and interop MUSTs:
 
-- **Origin validation (DNS-rebinding protection).** A present `Origin` header
-  must be allowed. Default policy `same_host` accepts only same-host origins;
-  configure `allowed_origins` (`any` or an explicit list) to widen it. A rejected
-  origin gets `403`.
+- **Host validation (DNS-rebinding protection).** The `Host` header must name
+  an allowed host, checked before anything else; otherwise `421`. With
+  `start_http/2` the default is `loopback` (`localhost`, `127.0.0.1`,
+  `[::1]`) when bound to loopback and `any` otherwise; a route mounted by hand
+  defaults to `loopback`. A network-exposed server should set
+  `allowed_hosts` to the names it is reached by.
+- **Origin validation.** A present `Origin` header must be allowed. Default
+  policy `same_host` accepts only same-host origins; configure
+  `allowed_origins` (`any` or an explicit list) to widen it. A rejected
+  origin gets `403`. On its own this does not stop DNS rebinding (the rebound
+  Origin and Host match), which is why the Host check comes first.
 - **Loopback bind by default.** `start_http/2` binds `127.0.0.1` unless `ip` is
   set, so a local server is not exposed on every interface. Set
   `ip => {0, 0, 0, 0}` to bind all interfaces deliberately.

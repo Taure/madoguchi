@@ -55,9 +55,12 @@ A Cowboy listener now answers MCP at `http://localhost:8080/mcp`. Point any MCP
 client at it - Claude Code, Cursor, or gakudan's client.
 
 The listener binds `127.0.0.1` by default so it is reachable only from the local
-machine; pass `ip => {0, 0, 0, 0}` to expose it on all interfaces. It also
-validates the `Origin` header (default `same_host`, configurable via
-`allowed_origins`) and enforces `Accept` and `MCP-Protocol-Version`. See
+machine; pass `ip => {0, 0, 0, 0}` to expose it on all interfaces. It checks the
+`Host` header against `allowed_hosts` (default `loopback` on a loopback bind,
+`any` otherwise; list your host names when you expose it), which stops DNS
+rebinding. It also validates the `Origin` header (default `same_host`,
+configurable via `allowed_origins`) and enforces `Accept` and
+`MCP-Protocol-Version`. See
 [SECURITY.md](../SECURITY.md).
 
 ## Serving it, option 2: stdio (local launch)
