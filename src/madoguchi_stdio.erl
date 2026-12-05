@@ -18,7 +18,9 @@ spawns the loop in a linked process and returns its pid for supervision.
 The loop is a thin transport: each decoded line goes straight to the pure
 `madoguchi_dispatch:handle/2`, so all protocol logic stays testable without a
 port. `run/2` exposes that core over explicit `read`/`write` funs for tests and
-for embedding over a custom I/O channel.
+for embedding over a custom I/O channel. Stdio has no channel for
+server-initiated messages, so a server's `notifications` are ignored here
+and `listChanged` is not advertised.
 """.
 
 -include_lib("kernel/include/logger.hrl").
@@ -49,13 +51,16 @@ caller's fun is not required - `run/2` does not add one, the supplied `write`
 fun owns framing). Returns `ok` at EOF.
 """.
 -spec run(madoguchi:server(), io_funs()) -> ok.
-run(Server, #{read := Read, write := Write} = Io) ->
+run(Server, Io) ->
+    loop(maps:remove(notifications, Server), Io).
+
+loop(Server, #{read := Read, write := Write} = Io) ->
     case Read() of
         eof ->
             ok;
         Line ->
             handle_line(Line, Server, Write),
-            run(Server, Io)
+            loop(Server, Io)
     end.
 
 handle_line(Line, Server, Write) ->
