@@ -36,7 +36,17 @@ ask for.
   (`madoguchi_app` -> `madoguchi_sup` -> `pg`). `madoguchi:notify/2` sends a
   JSON-RPC notification to every member on every connected node;
   `madoguchi:tools_changed/1` is the `tools/list_changed` shorthand. `group`
-  defaults to the server's `name`.
+  defaults to the server's `name`. Groups are cluster-wide: two servers with
+  the same name on connected nodes share one. A consumer hosting several
+  servers or tenants should name groups `{App, Name}`.
+- **Counting in one process.** `pg` is for broadcast only. Limits are kept by
+  `madoguchi_slots`, a gen_server that takes every slot a stream needs (one
+  for its group, one for its peer address) in a single call or none, monitors
+  the stream and frees them when it exits. Checking a count and joining
+  separately let a burst of GETs pass the limit many times over; one process
+  serialising the check does not. `pg` and `madoguchi_slots` restart together
+  (`one_for_all`), and every stream monitors both and ends if either goes
+  down, so counts never drift from the streams that are open.
 - **Announce on open.** Methods in `on_open` are sent as soon as a stream
   opens. A client that reconnects after a restart cannot know the server
   changed; `on_open => [~"notifications/tools/list_changed"]` makes it
@@ -44,13 +54,23 @@ ask for.
 - **Plain handler loop.** The stream is a receive loop inside the handler's
   `init/2`, not a `cowboy_loop` handler, so a route module that wraps
   `madoguchi_http_handler:init/2` (to add authentication, say) needs no
-  `info/3` of its own. The process ends when the connection closes; `pg`
-  drops it from its groups.
-- **Bounded.** A node holds at most `max_streams` (default 100) streams; a
-  GET beyond it gets `503`. A keepalive comment goes out after `keepalive` ms
-  (default 25000) of silence, and `start_http/2` sets
-  `reset_idle_timeout_on_send` so the listener's idle timeout counts those
-  writes. A hand-mounted route must set that option itself.
+  `info/3` of its own. The loop calls itself fully qualified, so a code load
+  (the event this feature announces) moves open streams to the new module
+  instead of killing them on the next load. The process ends when the
+  connection closes; `pg` and `madoguchi_slots` drop it.
+- **Bounded.** Per node, a group holds at most `max_streams` (default 100)
+  streams and one peer address at most `max_streams_per_peer` (default 4) of
+  them; a GET beyond either gets `503`, and refusals are logged at most once
+  per interval with a count. A stream ends after `max_stream_age` (default one
+  hour) so the client reconnects and authenticates again; a deadline checked
+  between waits frees the slot. A keepalive comment goes out after
+  `keepalive` ms (default 25000, at least 1000) of silence, and
+  `start_http/2` sets `reset_idle_timeout_on_send` so the listener's idle
+  timeout counts those writes. A hand-mounted route must set that option
+  itself. `start_http/2` refuses invalid limits with
+  `{error, {bad_option, Name}}`.
+- **Single-line data.** A stream drops a message whose data holds CR or LF,
+  so a raw send from another process cannot inject SSE fields.
 
 Only `tools.listChanged` is advertised. `notify/2` takes any method, so
 resources and prompts can follow without a new transport.
@@ -65,7 +85,8 @@ dispatcher are untouched apart from the capability flag.
 `pg` scope: a consumer that mounts the handler by hand must start the
 `madoguchi` application (listing it in its own `applications` does that),
 or a GET gets `503`. Each open stream holds one process for its lifetime,
-which `max_streams` bounds. The limit is checked before joining, so a burst
-of simultaneous GETs can pass it by a few. There is no resumability
+which the limits bound; behind a reverse proxy every client shares the
+proxy's address, so `max_streams_per_peer` must be raised there and per-client
+limits kept at the proxy. There is no resumability
 (`Last-Event-ID`): a notification sent while a client is disconnected is
 lost, which `on_open` covers for the tool list.

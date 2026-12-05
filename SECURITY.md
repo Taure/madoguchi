@@ -17,9 +17,24 @@ enforces the MCP Streamable HTTP security and interop MUSTs:
 - **Accept negotiation.** A present `Accept` that does not admit
   `application/json` gets `406`.
 - **Notification streams.** Off unless the server sets `notifications`. A GET
-  stream passes the same `Origin` and protocol-version checks, must accept
-  `text/event-stream` (else `406`), and each node holds at most `max_streams`
-  open (else `503`), so a flood of GETs cannot hold unbounded processes.
+  stream passes the same `Origin` and protocol-version checks and must accept
+  `text/event-stream` (else `406`). Open streams are counted by one process
+  (`madoguchi_slots`), so a burst cannot pass a limit: per node each group
+  holds at most `max_streams` (default 100) and each peer address at most
+  `max_streams_per_peer` (default 4) per group; beyond either a GET gets
+  `503`, logged at most once per interval with a count. Behind a reverse proxy
+  every client shares the proxy's address, so raise `max_streams_per_peer`
+  there and limit per client at the proxy.
+- **Stream lifetime.** Authentication done before the handler (a wrapping
+  route, a middleware) runs once, when the stream opens. A stream is ended
+  after `max_stream_age` (default one hour) and the client reconnects, which
+  authenticates it again: set `max_stream_age` at or under the lifetime of
+  the credential that opened it. An HTTP/2 client that advertises a zero flow
+  control window can still hold a write; set the listener's HTTP/2 send and
+  idle timeouts (`idle_timeout`, `send_timeout`) to bound it.
+- **Notification payloads.** A stream drops any message whose data contains a
+  CR or LF, so no process can inject SSE fields into it; `madoguchi:notify/2`
+  always sends single-line JSON.
 
 Client-facing error bodies are generic; rejection details are logged via
 `?LOG_*` reports and never leaked to the client. A token-verification seam for
@@ -38,6 +53,5 @@ Advisories that have no upstream fix and do not apply to madoguchi are listed
 here and skipped via the `audit-ignores` CI input. Each entry is revisited when
 an upstream fix ships.
 
-| Advisory | Dependency | Severity | Why it does not apply |
-| --- | --- | --- | --- |
-| [GHSA-g2wm-735q-3f56](https://github.com/advisories/GHSA-g2wm-735q-3f56) (CVE-2026-43969) | cowlib (transitive via cowboy) | low | Cookie request-header injection in `cow_cookie:cookie/1`. madoguchi serves JSON-RPC over POST, sets no cookies, and never calls `cow_cookie`. No upstream fix is available (vulnerable range `>= 2.9.0, <= 2.16.1`); remove this entry once cowlib ships a patched release. |
+None are skipped today: cowboy 2.21.0 with cowlib 2.22.0 and ranch 2.4.0
+clears every advisory known for the locked versions.

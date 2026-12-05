@@ -14,8 +14,9 @@ GET opens a server-to-client event stream when the server sets
 `notifications` (see `t:madoguchi:notifications/0`): the request must accept
 `text/event-stream`, and the stream then carries every notification
 `madoguchi:notify/2` sends to its group, plus a keepalive comment when idle.
-The stream lasts until the client disconnects. Each node holds at most
-`max_streams` open; beyond that a GET gets `503`. Without `notifications`,
+The stream lasts until the client disconnects or `max_stream_age` passes.
+Per node a group holds at most `max_streams` open and one peer address at
+most `max_streams_per_peer`; beyond either a GET gets `503`. Without `notifications`,
 and for any other method, the answer is `405`.
 
 A route mounted by hand on a listener of its own must set
@@ -39,7 +40,7 @@ HTTP-header concerns.
 
 -include_lib("kernel/include/logger.hrl").
 
--export([init/2]).
+-export([init/2, listen/3]).
 
 -type state() :: madoguchi:server() | {madoguchi:server(), madoguchi:http_opts()}.
 
@@ -100,29 +101,42 @@ check_event_stream(Req) ->
         _ -> ok
     end.
 
-open_stream(Req0, Server, Opts) ->
-    Scope = madoguchi:scope(),
-    Max = maps:get(max_streams, Opts, 100),
-    case whereis(Scope) of
-        undefined ->
-            ?LOG_ERROR(#{event => mcp_stream_scope_down, scope => Scope}),
-            reject(503, ~"Notifications unavailable", Req0);
-        _ ->
-            case length(pg:get_local_members(Scope, streams)) >= Max of
-                true ->
-                    ?LOG_WARNING(#{event => mcp_stream_limit, max_streams => Max}),
-                    reject(503, ~"Too many open streams", Req0);
-                false ->
-                    stream(Req0, Server, Opts)
-            end
+open_stream(Req0, #{notifications := Notifications} = Server, Opts) ->
+    case madoguchi:stream_opts(Opts) of
+        {ok, Limits} ->
+            Group = maps:get(group, Notifications, maps:get(name, Server)),
+            {Peer, _} = cowboy_req:peer(Req0),
+            Wanted = [
+                {{streams, Group}, maps:get(max_streams, Limits)},
+                {{peer, Group, Peer}, maps:get(max_streams_per_peer, Limits)}
+            ],
+            case acquire(Wanted) of
+                {ok, Deps} -> stream(Req0, Notifications, Group, Limits, Deps);
+                full -> reject(503, ~"Too many open streams", Req0);
+                down -> reject(503, ~"Notifications unavailable", Req0)
+            end;
+        {error, Bad} ->
+            ?LOG_ERROR(#{event => mcp_stream_bad_option, option => Bad}),
+            reject(500, ~"Notifications misconfigured", Req0)
     end.
 
--spec stream(cowboy_req:req(), madoguchi:server(), madoguchi:http_opts()) -> no_return().
-stream(Req0, #{notifications := Notifications} = Server, Opts) ->
-    Scope = madoguchi:scope(),
-    Group = maps:get(group, Notifications, maps:get(name, Server)),
-    ok = pg:join(Scope, streams, self()),
-    ok = pg:join(Scope, {stream, Group}, self()),
+acquire(Wanted) ->
+    case {whereis(madoguchi_slots), whereis(madoguchi:scope())} of
+        {Slots, Scope} when is_pid(Slots), is_pid(Scope) ->
+            try madoguchi_slots:acquire(Wanted) of
+                ok -> {ok, [Slots, Scope]};
+                full -> full
+            catch
+                exit:_ -> down
+            end;
+        _ ->
+            ?LOG_ERROR(#{event => mcp_stream_scope_down}),
+            down
+    end.
+
+stream(Req0, Notifications, Group, #{keepalive := Keepalive, max_stream_age := Age}, Deps) ->
+    _ = [erlang:monitor(process, Pid) || Pid <- Deps],
+    ok = pg:join(madoguchi:scope(), {stream, Group}, self()),
     Req = cowboy_req:stream_reply(
         200, #{~"content-type" => ~"text/event-stream", ~"cache-control" => ~"no-cache"}, Req0
     ),
@@ -132,17 +146,40 @@ stream(Req0, #{notifications := Notifications} = Server, Opts) ->
         )
      || Method <- maps:get(on_open, Notifications, [])
     ],
-    listen(Req, maps:get(keepalive, Opts, 25000)).
+    ?MODULE:listen(Req, Keepalive, erlang:monotonic_time(millisecond) + Age).
 
--spec listen(cowboy_req:req(), pos_integer()) -> no_return().
-listen(Req, Keepalive) ->
-    receive
-        {madoguchi_notify, Data} when is_binary(Data) ->
-            ok = cowboy_req:stream_body(event(Data), nofin, Req)
-    after Keepalive ->
-        ok = cowboy_req:stream_body(~": keepalive\n\n", nofin, Req)
-    end,
-    listen(Req, Keepalive).
+-doc false.
+-spec listen(cowboy_req:req(), pos_integer(), integer()) -> cowboy_req:req().
+listen(Req, Keepalive, Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Left when Left =< 0 ->
+            finish(Req);
+        Left ->
+            receive
+                {madoguchi_notify, Data} when is_binary(Data) ->
+                    ok = send(Data, Req),
+                    ?MODULE:listen(Req, Keepalive, Deadline);
+                {'DOWN', _Ref, process, _Pid, _Reason} ->
+                    finish(Req)
+            after min(Keepalive, Left) ->
+                ok =
+                    case Left > Keepalive of
+                        true -> cowboy_req:stream_body(~": keepalive\n\n", nofin, Req);
+                        false -> ok
+                    end,
+                ?MODULE:listen(Req, Keepalive, Deadline)
+            end
+    end.
+
+finish(Req) ->
+    ok = cowboy_req:stream_body(~"", fin, Req),
+    Req.
+
+send(Data, Req) ->
+    case binary:match(Data, [~"\r", ~"\n"]) of
+        nomatch -> cowboy_req:stream_body(event(Data), nofin, Req);
+        _ -> ok
+    end.
 
 event(Data) ->
     [~"event: message\ndata: ", Data, ~"\n\n"].
@@ -156,7 +193,7 @@ check_origin(Req, Opts) ->
                 true ->
                     ok;
                 false ->
-                    ?LOG_WARNING(#{event => mcp_origin_rejected, origin => Origin}),
+                    ?LOG_WARNING(#{event => mcp_origin_rejected, origin => clip(Origin)}),
                     {error, 403, ~"Forbidden origin"}
             end
     end.
@@ -194,6 +231,9 @@ accepts_json(Accept) ->
     binary:match(Lower, ~"application/json") =/= nomatch orelse
         binary:match(Lower, ~"*/*") =/= nomatch orelse
         binary:match(Lower, ~"application/*") =/= nomatch.
+
+clip(Text) when byte_size(Text) > 256 -> binary:part(Text, 0, 256);
+clip(Text) -> Text.
 
 -spec lower(binary() | undefined) -> binary().
 lower(undefined) ->
