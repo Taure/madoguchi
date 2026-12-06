@@ -153,26 +153,27 @@ tools_changed(Group) ->
     }}
     | {error, atom()}.
 stream_opts(Opts) ->
-    Keepalive = maps:get(keepalive, Opts, 25000),
-    Max = maps:get(max_streams, Opts, 100),
-    PerPeer = maps:get(max_streams_per_peer, Opts, 4),
-    Age = maps:get(max_stream_age, Opts, 3600000),
-    if
-        not is_integer(Keepalive) orelse Keepalive < 1000 ->
-            {error, keepalive};
-        not is_integer(Max) orelse Max < 1 ->
-            {error, max_streams};
-        not is_integer(PerPeer) orelse PerPeer < 1 ->
-            {error, max_streams_per_peer};
-        not is_integer(Age) orelse Age < 1 ->
-            {error, max_stream_age};
-        true ->
-            {ok, #{
-                keepalive => Keepalive,
-                max_streams => Max,
-                max_streams_per_peer => PerPeer,
-                max_stream_age => Age
-            }}
+    maybe
+        {ok, Keepalive} ?= at_least(Opts, keepalive, 25000, 1000),
+        {ok, Max} ?= at_least(Opts, max_streams, 100, 1),
+        {ok, PerPeer} ?= at_least(Opts, max_streams_per_peer, 4, 1),
+        {ok, Age} ?= at_least(Opts, max_stream_age, 3600000, 1),
+        {ok, #{
+            keepalive => Keepalive,
+            max_streams => Max,
+            max_streams_per_peer => PerPeer,
+            max_stream_age => Age
+        }}
+    else
+        {error, Name} -> {error, Name}
+    end.
+
+-spec at_least(map(), atom(), pos_integer(), pos_integer()) ->
+    {ok, pos_integer()} | {error, atom()}.
+at_least(Opts, Name, Default, Min) ->
+    case maps:get(Name, Opts, Default) of
+        Value when is_integer(Value), Value >= Min -> {ok, Value};
+        _ -> {error, Name}
     end.
 
 -doc "The `pg` scope madoguchi's application runs for notification streams.".
