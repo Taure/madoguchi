@@ -58,10 +58,13 @@ ask for.
   from `init/2` down to it is a tail call, so no frame of an older module
   stays on the stream's stack: a code load (the event this feature
   announces) moves open streams to the new module at their next wake-up
-  instead of killing them when the old code is purged. The loop discards
-  messages it does not handle and ends only on the `DOWN` of its own
-  monitors. The process ends when the
-  connection closes; `pg` and `madoguchi_slots` drop it.
+  instead of killing them when the old code is purged. A second load before
+  that wake-up still kills them, so call `tools_changed/1` (or any notify)
+  after each load; it wakes them. Streams opened by v0.1.7 end cleanly at
+  their first wake-up after the upgrade, and the client reconnects. The loop
+  discards messages it does not handle and ends only on the `DOWN` of its own
+  monitors; to end streams early, exit their processes. The process ends
+  when the connection closes; `pg` and `madoguchi_slots` drop it.
 - **Bounded.** Per node, a group holds at most `max_streams` (default 100)
   streams and one peer address at most `max_streams_per_peer` (default 4) of
   them; a GET beyond either gets `503`, and refusals are logged at most once
@@ -73,8 +76,9 @@ ask for.
   timeout counts those writes. A hand-mounted route must set that option
   itself. `start_http/2` refuses invalid limits with
   `{error, {bad_option, Name}}`; a hand-mounted route with a bad option
-  answers `500`, and that error, like a missing `pg` scope, is logged at
-  most once per interval.
+  answers `500`. That error, a missing `pg` scope, a rejected origin and an
+  unsupported protocol version are each logged at most once per interval,
+  with a count of those held back, so a request flood cannot flood the log.
 - **Single-line data.** A stream drops a message whose data holds CR or LF,
   so a raw send from another process cannot inject SSE fields. Events are
   written with `cowboy_req:stream_events/3`.
@@ -88,15 +92,15 @@ resources and prompts can follow without a new transport.
 ## Consequences
 
 **Positive.** A server can keep connected clients' tool lists current, with
-no change to servers that do not opt in. The pure dispatcher is untouched apart from the
-capability flag.
+no change to servers that do not opt in. The pure dispatcher is untouched
+apart from the capability flag.
 
 **Negative.** madoguchi now has an application callback and a supervised
 `pg` scope: a consumer that mounts the handler by hand must start the
 `madoguchi` application (listing it in its own `applications` does that),
 or a GET gets `503`. Each open stream holds one process for its lifetime,
 which the limits bound; behind a reverse proxy every client shares the
-proxy's address, so `max_streams_per_peer` must be raised there and per-client
-limits kept at the proxy. There is no resumability
+proxy's address, so `max_streams_per_peer` must be raised there and
+per-client limits kept at the proxy. There is no resumability
 (`Last-Event-ID`): a notification sent while a client is disconnected is
 lost, which `on_open` covers for the tool list.

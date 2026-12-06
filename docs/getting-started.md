@@ -189,8 +189,9 @@ Server = #{
 }.
 ```
 
-The server now advertises `tools.listChanged`, and a client may open an event
-stream with a GET on the endpoint. After a change:
+Over HTTP the server now advertises `tools.listChanged`, and a client may
+open an event stream with a GET on the endpoint (stdio has no stream, so it
+does not advertise it). After a change:
 
 ```erlang
 ok = madoguchi:tools_changed(~"calculator").
