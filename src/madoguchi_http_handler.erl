@@ -16,8 +16,13 @@ GET opens a server-to-client event stream when the server sets
 `madoguchi:notify/2` sends to its group, plus a keepalive comment when idle.
 The stream lasts until the client disconnects or `max_stream_age` passes.
 Per node a group holds at most `max_streams` open, and one peer address at
-most `max_streams_per_peer` of those; beyond either a GET gets `503`. Without `notifications`,
-and for any other method, the answer is `405`.
+most `max_streams_per_peer` of those; beyond either a GET gets `503`.
+Without `notifications`, and for any other method, the answer is `405`.
+
+A stream ignores every message but a notification and the `DOWN` of its own
+monitors. To end a group's streams early (to revoke access, say), exit their
+processes: `[exit(P, shutdown) || P <- pg:get_members(madoguchi:scope(),
+{stream, Group})]`.
 
 A route mounted by hand on a listener of its own must set
 `reset_idle_timeout_on_send => true` (or a long `idle_timeout`) in the
@@ -35,6 +40,11 @@ The handler enforces the spec's interop and security MUSTs before dispatching:
 
 These checks live in the transport, not the pure dispatcher, because they are
 HTTP-header concerns.
+
+Rejected origins and protocol versions, a bad stream option and a missing
+`pg` scope are each logged at most once per interval, with `suppressed`
+counting those held back since the last report. That count arrives with
+the next report of the same kind, however much later.
 """.
 -behaviour(cowboy_handler).
 
@@ -42,7 +52,10 @@ HTTP-header concerns.
 
 -export([init/2, listen/3]).
 
+-on_load(counters/0).
+
 -define(LOG_INTERVAL, 10000).
+-define(LIMITED, [bad_option, scope_down, origin_rejected, bad_version]).
 
 -type state() :: madoguchi:server() | {madoguchi:server(), madoguchi:http_opts()}.
 -type stream() :: #{
@@ -122,7 +135,7 @@ open_stream(Req0, #{notifications := Notifications} = Server, Opts, State) ->
                 down -> {ok, reject(503, ~"Notifications unavailable", Req0), State}
             end;
         {error, Bad} ->
-            log_limited(bad_option, #{event => mcp_stream_bad_option, option => Bad}),
+            log_limited(bad_option, error, #{event => mcp_stream_bad_option, option => Bad}),
             {ok, reject(500, ~"Notifications misconfigured", Req0), State}
     end.
 
@@ -136,7 +149,7 @@ acquire(Wanted) ->
                 exit:_ -> down
             end;
         _ ->
-            log_limited(scope_down, #{event => mcp_stream_scope_down}),
+            log_limited(scope_down, error, #{event => mcp_stream_scope_down}),
             down
     end.
 
@@ -158,7 +171,12 @@ stream(Req0, Notifications, Group, #{keepalive := Keepalive, max_stream_age := A
     ?MODULE:listen(Req, Stream, State).
 
 -doc false.
--spec listen(cowboy_req:req(), stream(), State) -> {ok, cowboy_req:req(), State}.
+-spec listen
+    (cowboy_req:req(), stream(), State) -> {ok, cowboy_req:req(), State};
+    (cowboy_req:req(), pos_integer(), integer()) -> cowboy_req:req().
+listen(Req, Keepalive, _Deadline) when is_integer(Keepalive) ->
+    ok = cowboy_req:stream_body(~"", fin, Req),
+    Req;
 listen(Req, #{keepalive := Keepalive, deadline := Deadline, refs := Refs} = Stream, State) ->
     case Deadline - erlang:monotonic_time(millisecond) of
         Left when Left =< 0 ->
@@ -192,11 +210,7 @@ send(Data, Req) ->
         _ -> ok
     end.
 
--doc """
-Log at most once per interval for each `Key`, with how many were held back
-since the last report, so a request flood cannot flood the log.
-""".
-log_limited(Key, Report) ->
+log_limited(Key, Level, Report) ->
     Counter = counter(Key),
     Now = erlang:monotonic_time(millisecond),
     Last = atomics:get(Counter, 1),
@@ -204,21 +218,24 @@ log_limited(Key, Report) ->
         Now - Last >= ?LOG_INTERVAL andalso atomics:compare_exchange(Counter, 1, Last, Now) =:= ok
     of
         true ->
-            ?LOG_ERROR(Report#{suppressed => atomics:exchange(Counter, 2, 0)});
+            ?LOG(Level, Report#{suppressed => atomics:exchange(Counter, 2, 0)});
         false ->
             atomics:add(Counter, 2, 1)
     end.
 
 counter(Key) ->
-    case persistent_term:get({?MODULE, Key}, undefined) of
-        undefined ->
+    persistent_term:get({?MODULE, Key}).
+
+counters() ->
+    Start = erlang:monotonic_time(millisecond) - ?LOG_INTERVAL,
+    lists:foreach(
+        fun(Key) ->
             Counter = atomics:new(2, [{signed, true}]),
-            ok = atomics:put(Counter, 1, erlang:monotonic_time(millisecond) - ?LOG_INTERVAL),
-            ok = persistent_term:put({?MODULE, Key}, Counter),
-            Counter;
-        Counter ->
-            Counter
-    end.
+            ok = atomics:put(Counter, 1, Start),
+            ok = persistent_term:put({?MODULE, Key}, Counter)
+        end,
+        ?LIMITED
+    ).
 
 check_origin(Req, Opts) ->
     case cowboy_req:header(~"origin", Req) of
@@ -229,7 +246,9 @@ check_origin(Req, Opts) ->
                 true ->
                     ok;
                 false ->
-                    ?LOG_WARNING(#{event => mcp_origin_rejected, origin => clip(Origin)}),
+                    log_limited(origin_rejected, warning, #{
+                        event => mcp_origin_rejected, origin => clip(Origin)
+                    }),
                     {error, 403, ~"Forbidden origin"}
             end
     end.
@@ -288,7 +307,9 @@ check_protocol_version(Req) ->
                 true ->
                     ok;
                 false ->
-                    ?LOG_WARNING(#{event => mcp_unsupported_protocol_version, version => Version}),
+                    log_limited(bad_version, warning, #{
+                        event => mcp_unsupported_protocol_version, version => clip(Version)
+                    }),
                     {error, 400, ~"Unsupported MCP-Protocol-Version"}
             end
     end.

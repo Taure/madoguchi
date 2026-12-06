@@ -22,6 +22,7 @@ ends, even if no more come.
 -type state() :: #{
     counts := #{term() => pos_integer()},
     refused := non_neg_integer(),
+    full := [term()],
     logged := integer(),
     flush := boolean()
 }.
@@ -50,6 +51,7 @@ init([]) ->
     {ok, #{
         counts => #{},
         refused => 0,
+        full => [],
         logged => erlang:monotonic_time(millisecond) - ?LOG_INTERVAL,
         flush => false
     }}.
@@ -82,9 +84,16 @@ handle_info({{'DOWN', Keys}, _Ref, process, _Pid, _Reason}, #{counts := Counts} 
     {noreply, State#{counts := release(Keys, Counts)}};
 handle_info(flush, #{refused := 0} = State) ->
     {noreply, State#{flush := false}};
-handle_info(flush, #{refused := Refused} = State) ->
-    ?LOG_WARNING(#{event => mcp_stream_limit, refused => Refused}),
-    {noreply, State#{refused := 0, logged := erlang:monotonic_time(millisecond), flush := false}};
+handle_info(flush, #{refused := Refused, full := Full, logged := Logged} = State) ->
+    Now = erlang:monotonic_time(millisecond),
+    case Now - Logged >= ?LOG_INTERVAL of
+        true ->
+            ?LOG_WARNING(#{event => mcp_stream_limit, refused => Refused, full => Full}),
+            {noreply, State#{refused := 0, logged := Now, flush := false}};
+        false ->
+            _ = erlang:send_after(Logged + ?LOG_INTERVAL - Now, self(), flush),
+            {noreply, State}
+    end;
 handle_info(_Msg, State) ->
     {noreply, State}.
 
@@ -103,8 +112,8 @@ refused(Full, #{refused := Refused, logged := Logged, flush := Flush} = State) -
             ?LOG_WARNING(#{event => mcp_stream_limit, refused => Refused + 1, full => Full}),
             State#{refused := 0, logged := Now};
         false when Flush ->
-            State#{refused := Refused + 1};
+            State#{refused := Refused + 1, full := Full};
         false ->
             _ = erlang:send_after(Logged + ?LOG_INTERVAL - Now, self(), flush),
-            State#{refused := Refused + 1, flush := true}
+            State#{refused := Refused + 1, full := Full, flush := true}
     end.

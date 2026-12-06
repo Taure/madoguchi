@@ -82,5 +82,6 @@ list_changed_not_advertised_test() ->
     }),
     [Resp] = collect(),
     ?assertMatch(#{~"result" := #{~"capabilities" := #{~"tools" := #{}}}}, Resp),
-    #{~"result" := #{~"capabilities" := #{~"tools" := Tools}}} = Resp,
-    ?assertNot(maps:is_key(~"listChanged", Tools)).
+    ?assertNotMatch(
+        #{~"result" := #{~"capabilities" := #{~"tools" := #{~"listChanged" := _}}}}, Resp
+    ).

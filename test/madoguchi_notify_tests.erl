@@ -1,6 +1,8 @@
 -module(madoguchi_notify_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+-export([log/2]).
+
 -define(A, madoguchi_test_notify_a).
 -define(B, madoguchi_test_notify_b).
 -define(C, madoguchi_test_notify_c).
@@ -18,6 +20,7 @@ server(Name) ->
 notify_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun(Ports) ->
         [
+            {timeout, 30, ?_test(survives_two_code_loads(Ports))},
             ?_test(capability_advertised(Ports)),
             ?_test(stream_carries_notifications(Ports)),
             ?_test(stream_needs_event_stream_accept(Ports)),
@@ -26,8 +29,9 @@ notify_test_() ->
             ?_test(peer_is_capped(Ports)),
             ?_test(stream_ends_at_max_age(Ports)),
             ?_test(custom_group_routes(Ports)),
-            {timeout, 30, ?_test(survives_two_code_loads(Ports))},
-            {timeout, 30, ?_test(streams_end_when_slots_restart(Ports))},
+            {timeout, 30, ?_test(slots_restart(Ports))},
+            ?_test(rejections_logged_once(Ports)),
+            ?_test(bad_option_logged_once()),
             ?_test(bad_options_refused())
         ]
     end}.
@@ -153,6 +157,7 @@ custom_group_routes(#{d := Port}) ->
     ok = slots({test, custom}, 0).
 
 survives_two_code_loads(#{a := Port}) ->
+    Covered = uncover(cover:is_compiled(?HANDLER)),
     Sock = open(Port, []),
     {ok, B1} = until(Sock, ~"200 OK", ~""),
     ok = slots(~"notify-a", 1),
@@ -161,7 +166,22 @@ survives_two_code_loads(#{a := Port}) ->
     ok = madoguchi:tools_changed(~"notify-a"),
     ?assertMatch({ok, _}, until(Sock, ~"notifications/tools/list_changed", Last)),
     ok = gen_tcp:close(Sock),
-    ok = slots(~"notify-a", 0).
+    ok = slots(~"notify-a", 0),
+    recover(Covered).
+
+uncover({file, Beam}) ->
+    File = Beam ++ ".coverdata",
+    ok = cover:export(File, ?HANDLER),
+    {saved, File};
+uncover(false) ->
+    false.
+
+recover({saved, File}) ->
+    {ok, ?HANDLER} = cover:compile_beam(?HANDLER),
+    ok = cover:import(File),
+    ok = file:delete(File);
+recover(false) ->
+    ok.
 
 reload(_Sock, Acc, 0) ->
     Acc;
@@ -169,12 +189,12 @@ reload(Sock, Acc, N) ->
     {?HANDLER, Bin, File} = code:get_object_code(?HANDLER),
     ?assert(code:soft_purge(?HANDLER)),
     {module, ?HANDLER} = code:load_binary(?HANDLER, File, Bin),
-    Method = <<"notifications/load_", (integer_to_binary(N))/binary>>,
+    Method = iolist_to_binary([~"notifications/load_", integer_to_binary(N)]),
     ok = madoguchi:notify(~"notify-a", Method),
     {ok, Rest} = until(Sock, Method, Acc),
     reload(Sock, Rest, N - 1).
 
-streams_end_when_slots_restart(#{a := Port}) ->
+slots_restart(#{a := Port}) ->
     Sock = open(Port, []),
     {ok, B1} = until(Sock, ~"200 OK", ~""),
     ok = slots(~"notify-a", 1),
@@ -192,7 +212,9 @@ streams_end_when_slots_restart(#{a := Port}) ->
     ok = gen_tcp:close(Again),
     ok = slots(~"notify-a", 0).
 
-restarted(Old, Tries) when Tries > 0 ->
+restarted(Old, 0) ->
+    {not_restarted, Old};
+restarted(Old, Tries) ->
     case {whereis(madoguchi_slots), whereis(madoguchi:scope())} of
         {New, Scope} when is_pid(New), New =/= Old, is_pid(Scope) ->
             ok;
@@ -200,6 +222,102 @@ restarted(Old, Tries) when Tries > 0 ->
             timer:sleep(20),
             restarted(Old, Tries - 1)
     end.
+
+rejections_logged_once(#{a := Port}) ->
+    Version = binary:copy(~"v", 4000),
+    Rejected = fun() ->
+        Sock = open(Port, ["MCP-Protocol-Version: ", Version, "\r\n"]),
+        ?assertMatch({ok, _}, until(Sock, ~"400", ~"")),
+        gen_tcp:close(Sock)
+    end,
+    Logged = capture(fun() -> [Rejected() || _ <- lists:seq(1, 20)] end),
+    ?assertMatch([#{suppressed := 0}], Logged),
+    [#{version := Clipped}] = Logged,
+    ?assertEqual(256, byte_size(Clipped)),
+    expire(bad_version),
+    ?assertMatch([#{suppressed := 19}], capture(Rejected)).
+
+bad_option_logged_once() ->
+    Server = server(~"notify-bad"),
+    Dispatch = cowboy_router:compile([
+        {'_', [{"/mcp", ?HANDLER, {Server, #{keepalive => 1}}}]}
+    ]),
+    {ok, _} = cowboy:start_clear(bad_option, [{port, 0}], #{env => #{dispatch => Dispatch}}),
+    Port = ranch:get_port(bad_option),
+    Refused = fun() ->
+        Sock = open(Port, []),
+        ?assertMatch({ok, _}, until(Sock, ~"500", ~"")),
+        gen_tcp:close(Sock)
+    end,
+    try
+        expire(bad_option),
+        Logged = capture(fun() -> [Refused() || _ <- [1, 2, 3]] end),
+        ?assertMatch(
+            [#{event := mcp_stream_bad_option, option := keepalive, suppressed := 0}], Logged
+        )
+    after
+        ok = cowboy:stop_listener(bad_option)
+    end.
+
+slots_flush_test() ->
+    {ok, State} = madoguchi_slots:init([]),
+    Soon = erlang:monotonic_time(millisecond) - 10000 + 50,
+    Full = State#{counts := #{k => 1}, logged := Soon},
+    {reply, full, Held} = madoguchi_slots:handle_call(
+        {acquire, [{k, 1}]}, {self(), make_ref()}, Full
+    ),
+    ?assertMatch(#{refused := 1, flush := true}, Held),
+    receive
+        flush -> ok
+    after 1000 -> error(no_flush)
+    end,
+    Logged = capture(fun() ->
+        {noreply, Flushed} = madoguchi_slots:handle_info(flush, Held),
+        Flushed
+    end),
+    ?assertMatch([#{event := mcp_stream_limit, refused := 1, full := [k]}], Logged).
+
+old_stream_ends_test() ->
+    Self = self(),
+    Req = #{pid => Self, streamid => 1, method => ~"GET", has_sent_resp => headers},
+    Self ! {data_ack, Self},
+    ?assertEqual(Req, ?HANDLER:listen(Req, 25000, 0)),
+    receive
+        {{Self, 1}, Sent} -> ?assertEqual({data, Self, fin, <<>>}, Sent)
+    after 1000 -> error(not_finished)
+    end.
+
+stale_flush_waits_test() ->
+    {ok, State} = madoguchi_slots:init([]),
+    Recent = State#{refused := 1, flush := true, logged := erlang:monotonic_time(millisecond)},
+    ?assertEqual([], capture(fun() -> madoguchi_slots:handle_info(flush, Recent) end)).
+
+capture(Fun) ->
+    ok = logger:add_handler(capture, ?MODULE, #{config => #{pid => self()}}),
+    try
+        _ = Fun(),
+        drain()
+    after
+        ok = logger:remove_handler(capture)
+    end.
+
+log(#{msg := {report, #{event := _} = Report}}, #{config := #{pid := Pid}}) ->
+    Pid ! {logged, Report},
+    ok;
+log(_Event, _Config) ->
+    ok.
+
+drain() ->
+    receive
+        {logged, Report} -> [Report | drain()]
+    after 300 -> []
+    end.
+
+expire(Key) ->
+    atomics:put(counter(Key), 1, erlang:monotonic_time(millisecond) - 10000).
+
+counter(Key) ->
+    persistent_term:get({?HANDLER, Key}).
 
 bad_options_refused() ->
     ?assertEqual(
@@ -242,16 +360,9 @@ open(Port, Headers, Accept) ->
     Sock.
 
 until(Sock, Pattern, Acc) ->
-    case binary:match(Acc, Pattern) of
-        nomatch ->
-            case gen_tcp:recv(Sock, 0, 2000) of
-                {ok, Data} when is_binary(Data) ->
-                    until(Sock, Pattern, <<Acc/binary, Data/binary>>);
-                {error, _} = Error ->
-                    Error
-            end;
-        {At, Len} ->
-            {ok, binary:part(Acc, At + Len, byte_size(Acc) - At - Len)}
+    case upto(Sock, Pattern, Acc) of
+        {ok, _Before, After} -> {ok, After};
+        {error, _} = Error -> Error
     end.
 
 upto(Sock, Pattern, Acc) ->
