@@ -53,5 +53,5 @@ Advisories that have no upstream fix and do not apply to madoguchi are listed
 here and skipped via the `audit-ignores` CI input. Each entry is revisited when
 an upstream fix ships.
 
-None are skipped today: cowboy 2.21.0 with cowlib 2.22.0 and ranch 2.4.0
+None are skipped today: cowboy 2.22.0 with cowlib 2.23.0 and ranch 2.5.0
 clears every advisory known for the locked versions.
