@@ -189,8 +189,9 @@ Server = #{
 }.
 ```
 
-The server now advertises `tools.listChanged`, and a client may open an event
-stream with a GET on the endpoint. After a change:
+Over HTTP the server now advertises `tools.listChanged`, and a client may
+open an event stream with a GET on the endpoint (stdio has no stream, so it
+does not advertise it). After a change:
 
 ```erlang
 ok = madoguchi:tools_changed(~"calculator").
@@ -206,8 +207,8 @@ Streams need the `madoguchi` application running (it owns the `pg` scope
 they join); listing `madoguchi` in your app's `applications` starts it.
 `start_http/2` takes `keepalive` (ms between keepalive comments, default
 25000), `max_streams` (per group per node, default 100),
-`max_streams_per_peer` (per peer address, default 4; raise it behind a
-proxy) and `max_stream_age` (ms before a stream ends and the client
+`max_streams_per_peer` (per peer address within a group, default 4; raise
+it behind a proxy) and `max_stream_age` (ms before a stream ends and the client
 reconnects, default one hour). Groups are cluster-wide, so if you host
 several servers name them apart, for example `group => {myapp, ~"calculator"}`. If you mount the handler on
 your own listener, set `reset_idle_timeout_on_send => true` in its protocol

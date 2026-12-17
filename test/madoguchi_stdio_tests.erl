@@ -70,3 +70,18 @@ eof_stops_the_loop_test() ->
     ?assertEqual(
         ok, madoguchi_stdio:run(server(), #{read => fun() -> eof end, write => fun(_) -> ok end})
     ).
+
+list_changed_not_advertised_test() ->
+    Init = iolist_to_binary(
+        json:encode(#{~"jsonrpc" => ~"2.0", ~"id" => 1, ~"method" => ~"initialize"})
+    ),
+    Self = self(),
+    Server = (server())#{notifications => #{on_open => [~"notifications/tools/list_changed"]}},
+    ok = madoguchi_stdio:run(Server, #{
+        read => make_reader([Init]), write => fun(Bin) -> Self ! {out, Bin} end
+    }),
+    [Resp] = collect(),
+    ?assertMatch(#{~"result" := #{~"capabilities" := #{~"tools" := #{}}}}, Resp),
+    ?assertNotMatch(
+        #{~"result" := #{~"capabilities" := #{~"tools" := #{~"listChanged" := _}}}}, Resp
+    ).
