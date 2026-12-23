@@ -23,7 +23,8 @@ reports the message queue length, never the messages. See `m:madoguchi_beam`.
     monitored_by,
     trap_exit,
     group_leader,
-    dictionary
+    {dictionary, '$ancestors'},
+    {dictionary, '$initial_call'}
 ]).
 
 -spec name() -> binary().
@@ -73,8 +74,9 @@ shape({monitors, Monitors}) when is_list(Monitors) ->
     {monitors, length(Monitors)};
 shape({monitored_by, By}) when is_list(By) ->
     {monitored_by, length(By)};
-shape({dictionary, Dict}) when is_list(Dict) ->
-    {dictionary,
-        maps:from_list([KV || {K, _} = KV <- Dict, K =:= '$ancestors' orelse K =:= '$initial_call'])};
+shape({{dictionary, '$ancestors'}, Ancestors}) ->
+    {ancestors, Ancestors};
+shape({{dictionary, '$initial_call'}, Call}) ->
+    {proc_lib_initial_call, Call};
 shape(Item) ->
     Item.

@@ -25,6 +25,14 @@ eval_not_in_default_tools_test() ->
     ?assertNot(lists:member(madoguchi_beam_eval, madoguchi_beam:tools(#{}))),
     ?assert(lists:member(madoguchi_beam_eval, madoguchi_beam:tools(#{eval => true}))).
 
+state_not_in_default_tools_test() ->
+    ?assertNot(lists:member(madoguchi_beam_state, madoguchi_beam:tools())),
+    ?assertNot(lists:member(madoguchi_beam_state, madoguchi_beam:tools(#{eval => true}))),
+    ?assertEqual(
+        madoguchi_beam:tools() ++ [madoguchi_beam_state, madoguchi_beam_eval],
+        madoguchi_beam:tools(#{state => true, eval => true})
+    ).
+
 tools_list_test() ->
     Msg = #{~"jsonrpc" => ~"2.0", ~"id" => 1, ~"method" => ~"tools/list"},
     {reply, #{result := #{tools := Specs}}} = madoguchi:dispatch(
@@ -37,14 +45,13 @@ tools_list_test() ->
             ~"beam_module_info",
             ~"beam_node",
             ~"beam_process_info",
-            ~"beam_process_state",
             ~"beam_recent_logs",
             ~"beam_supervision_tree"
         ],
         Names
     ),
     ?assertEqual([true], lists:usort([RO || #{annotations := #{readOnlyHint := RO}} <- Specs])),
-    ?assertEqual(7, length(Specs)).
+    ?assertEqual(6, length(Specs)).
 
 %% --- render ---
 
@@ -57,7 +64,7 @@ render_redacts_sensitive_keys_test() ->
         db => #{~"DB_PASSWORD" => ~"pw"}
     },
     Out = madoguchi_beam:render(Term),
-    [?assertNot(has(S, Out)) || S <- [~"hunter2", ~"tok-1", ~"s3", ~"pw"]],
+    [?assertNot(has(S, Out)) || S <- [~"hunter2", ~"tok-1", ~"s3", ~"pw", ~"<<\"x\">>"]],
     ?assert(has(~"ann", Out)),
     ?assert(has(~"[redacted]", Out)).
 
@@ -190,27 +197,47 @@ state_is_redacted_and_capped_test() ->
         {ok, Out} = madoguchi_beam_state:call(#{~"process" => list_to_binary(pid_to_list(Pid))}),
         ?assertNot(has(~"hunter2", Out)),
         ?assert(has(~"items", Out)),
-        ?assert(byte_size(Out) =< madoguchi_beam:max_bytes())
+        ?assert(byte_size(Out) =< madoguchi_beam:max_bytes() + 100),
+        ?assertMatch(<<"Untrusted data from the node", _/binary>>, Out)
     after
         gen_server:stop(Pid)
     end.
 
-state_of_plain_process_times_out_test_() ->
-    {timeout, 10, fun() ->
-        Pid = spawn(fun() ->
-            receive
-                stop -> ok
-            end
-        end),
-        try
-            ?assertMatch(
-                {error, _},
-                madoguchi_beam_state:call(#{~"process" => list_to_binary(pid_to_list(Pid))})
-            )
-        after
-            Pid ! stop
+state_respects_format_status_test() ->
+    {ok, Pid} = hidden_state_server:start(#{plain => ~"format-status-hides-me"}),
+    try
+        {ok, Out} = madoguchi_beam_state:call(#{~"process" => pid_bin(Pid)}),
+        ?assertNot(has(~"format-status-hides-me", Out)),
+        ?assert(has(~"hidden_by_format_status", Out))
+    after
+        gen_server:stop(Pid)
+    end.
+
+state_of_plain_process_is_refused_test() ->
+    Pid = spawn(fun() ->
+        receive
+            stop -> ok
         end
-    end}.
+    end),
+    try
+        {error, Msg} = madoguchi_beam_state:call(#{~"process" => pid_bin(Pid)}),
+        ?assert(has(~"proc_lib", Msg)),
+        ?assertEqual({message_queue_len, 0}, process_info(Pid, message_queue_len))
+    after
+        Pid ! stop
+    end.
+
+state_of_credential_holders_is_refused_test() ->
+    [
+        ?assertMatch(
+            {error, <<"this process holds node credentials", _/binary>>},
+            madoguchi_beam_state:call(#{~"process" => N})
+        )
+     || N <- [~"application_controller", ~"logger", ~"init"]
+    ].
+
+pid_bin(Pid) ->
+    list_to_binary(pid_to_list(Pid)).
 
 state_of_self_is_refused_test() ->
     Self = list_to_binary(pid_to_list(self())),
@@ -228,14 +255,14 @@ logs_ring_buffer_test() ->
         [?LOG_WARNING(#{event => ring_test, n => N}) || N <- lists:seq(1, 5)],
         ?LOG_WARNING(#{event => ring_secret, password => ~"hunter2"}),
         {ok, Out} = madoguchi_beam_logs:call(#{~"limit" => 10}),
-        Lines = binary:split(Out, ~"\n", [global, trim_all]),
+        [_Untrusted | Lines] = binary:split(Out, ~"\n", [global, trim_all]),
         ?assertEqual(3, length(Lines)),
         ?assertNot(has(~"n: 3", Out)),
         ?assert(has(~"n: 5", Out)),
         ?assertNot(has(~"hunter2", Out)),
         {ok, Limited} = madoguchi_beam_logs:call(#{~"limit" => 1}),
         ?assert(has(~"ring_secret", Limited)),
-        ?assertEqual(1, length(binary:split(Limited, ~"\n", [global, trim_all]))),
+        ?assertEqual(2, length(binary:split(Limited, ~"\n", [global, trim_all]))),
         ?assertEqual({ok, ~"(no events)"}, madoguchi_beam_logs:call(#{~"level" => ~"error"})),
         ?assertMatch({error, _}, madoguchi_beam_logs:call(#{~"level" => ~"loud"}))
     after
@@ -354,16 +381,25 @@ http_test_() ->
         fun() ->
             {ok, _} = application:ensure_all_started(cowboy),
             {ok, _} = application:ensure_all_started(inets),
-            Opts = #{port => 0, ref => madoguchi_beam_test_http, allowed_origins => []},
-            {ok, _} = madoguchi:start_http(server(madoguchi_beam:tools()), Opts),
+            Opts = #{
+                port => 0,
+                ref => madoguchi_beam_test_http,
+                ip => {0, 0, 0, 0},
+                allowed_origins => any
+            },
+            {ok, _} = madoguchi_beam:start_http(server(madoguchi_beam:tools()), Opts),
             ranch:get_port(madoguchi_beam_test_http)
         end,
         fun(_) -> madoguchi:stop_http(madoguchi_beam_test_http) end, fun(Port) ->
             [
                 ?_test(http_node_call(Port)),
-                ?_test(http_browser_origin_rejected(Port))
+                ?_test(http_browser_origin_rejected(Port)),
+                ?_test(http_bound_to_loopback())
             ]
         end}.
+
+http_bound_to_loopback() ->
+    ?assertMatch({{127, 0, 0, 1}, _}, ranch:get_addr(madoguchi_beam_test_http)).
 
 post(Port, Headers) ->
     Url = "http://127.0.0.1:" ++ integer_to_list(Port) ++ "/mcp",
@@ -387,3 +423,195 @@ http_node_call(Port) ->
 http_browser_origin_rejected(Port) ->
     {Code, _} = post(Port, [{"origin", "http://127.0.0.1:" ++ integer_to_list(Port)}]),
     ?assertEqual(403, Code).
+
+%% --- security review follow-ups ---
+
+render_redacts_charlist_keys_test() ->
+    Out = madoguchi_beam:render([{"api_token", ~"charlist-key-secret"}, #{"Password" => ~"pw-2"}]),
+    ?assertNot(has(~"charlist-key-secret", Out)),
+    ?assertNot(has(~"pw-2", Out)).
+
+render_elides_bignums_test() ->
+    Out = madoguchi_beam:render({1 bsl 5000, 42}),
+    ?assert(has(~"integer over 1024 bits", Out)),
+    ?assert(has(~"42", Out)),
+    ?assert(byte_size(Out) < 200).
+
+scrub_is_deep_test() ->
+    Scrubbed = madoguchi_beam:scrub(#{
+        a => [#{b => {token, ~"deep-1"}}], c => #{password => ~"deep-2"}
+    }),
+    Out = iolist_to_binary(io_lib:format("~p", [Scrubbed])),
+    ?assertNot(has(~"deep-1", Out)),
+    ?assertNot(has(~"deep-2", Out)).
+
+pid_survives_huge_numbers_test() ->
+    ?assertMatch({error, _}, madoguchi_beam:pid(~"<0.999999999999999999999999999.0>")),
+    ?assertMatch({error, _}, madoguchi_beam:pid(binary:copy(~"a", 1000))).
+
+process_info_reads_only_two_dictionary_keys_test() ->
+    Pid = proc_lib:spawn(fun() ->
+        put(api_key, ~"pdict-secret"),
+        receive
+            stop -> ok
+        end
+    end),
+    try
+        {ok, Out} = madoguchi_beam_process:call(#{~"process" => pid_bin(Pid)}),
+        ?assert(has(~"ancestors", Out)),
+        ?assert(has(~"proc_lib_initial_call", Out)),
+        ?assertNot(has(~"pdict-secret", Out))
+    after
+        Pid ! stop
+    end.
+
+tree_skips_huge_supervisors_test() ->
+    {ok, Sup} = supervisor:start_link(madoguchi_beam_test_sup, []),
+    unlink(Sup),
+    [{ok, _} = supervisor:start_child(Sup, []) || _ <- lists:seq(1, 1001)],
+    try
+        Out = madoguchi_beam_tree:walk(Sup, 2),
+        ?assert(has(~"(1001 children, not listed)", Out))
+    after
+        exit(Sup, kill)
+    end.
+
+module_rejects_long_function_names_test() ->
+    Long = binary:copy(~"f", 300),
+    ?assertMatch(
+        {error, <<"function must be", _/binary>>},
+        madoguchi_beam_module:call(#{~"module" => ~"lists", ~"function" => Long})
+    ),
+    ?assertMatch(
+        {error, _}, madoguchi_beam_module:call(#{~"module" => ~"lists", ~"function" => 42})
+    ).
+
+logs_scrub_deep_reports_and_args_test() ->
+    {ok, Pid} = madoguchi_beam_log_buffer:start_link(#{size => 10, level => debug}),
+    unlink(Pid),
+    try
+        ?LOG_WARNING(#{event => deep, outer => #{password => ~"deep-report-secret"}}),
+        ?LOG_WARNING("args ~p", [#{token => ~"format-arg-secret"}]),
+        {ok, Out} = madoguchi_beam_logs:call(#{}),
+        ?assertMatch(<<"Untrusted data from the node", _/binary>>, Out),
+        ?assert(has(~"deep", Out)),
+        ?assertNot(has(~"deep-report-secret", Out)),
+        ?assertNot(has(~"format-arg-secret", Out))
+    after
+        gen_server:stop(Pid)
+    end.
+
+log_buffer_restarts_after_kill_test() ->
+    {ok, Sup} = supervisor:start_link(madoguchi_beam_test_sup, log),
+    unlink(Sup),
+    try
+        Old = whereis(madoguchi_beam_log_buffer),
+        true = is_pid(Old) andalso exit(Old, kill),
+        New = wait_restart(Old, 50),
+        ?assert(is_pid(New)),
+        ?assert(is_process_alive(Sup)),
+        ?assertMatch({ok, _}, logger:get_handler_config(madoguchi_beam)),
+        ?LOG_WARNING(#{event => after_restart}),
+        {ok, Out} = madoguchi_beam_logs:call(#{}),
+        ?assert(has(~"after_restart", Out))
+    after
+        exit(Sup, shutdown),
+        wait_gone(Sup, 50)
+    end.
+
+wait_restart(Old, 0) ->
+    whereis(madoguchi_beam_log_buffer) =/= Old andalso whereis(madoguchi_beam_log_buffer);
+wait_restart(Old, N) ->
+    case whereis(madoguchi_beam_log_buffer) of
+        Pid when is_pid(Pid), Pid =/= Old ->
+            Pid;
+        _ ->
+            timer:sleep(10),
+            wait_restart(Old, N - 1)
+    end.
+
+wait_gone(Pid, N) ->
+    case is_process_alive(Pid) andalso N > 0 of
+        true ->
+            timer:sleep(10),
+            wait_gone(Pid, N - 1);
+        false ->
+            ok
+    end.
+
+eval_logs_no_code_test() ->
+    application:set_env(madoguchi, beam_eval, true),
+    {ok, Pid} = madoguchi_beam_log_buffer:start_link(#{size => 10, level => debug}),
+    unlink(Pid),
+    try
+        {ok, _} = madoguchi_beam_eval:call(#{~"code" => ~"Secret = \"eval-code-secret\", ok."}),
+        {ok, Out} = madoguchi_beam_logs:call(#{}),
+        ?assert(has(~"mcp_beam_eval", Out)),
+        ?assertNot(has(~"eval-code-secret", Out))
+    after
+        gen_server:stop(Pid),
+        application:unset_env(madoguchi, beam_eval)
+    end.
+
+%% --- the distribution cookie never leaves the node ---
+
+-define(COOKIE, 'MadoguchiTestCookie42').
+
+cookie_test_() ->
+    {setup, fun cookie_setup/0, fun cookie_cleanup/1, fun(Started) ->
+        [
+            ?_assertEqual(ok, Started),
+            ?_test(cookie_absent_everywhere())
+        ]
+    end}.
+
+cookie_setup() ->
+    _ = os:cmd("epmd -daemon"),
+    application:set_env(madoguchi, beam_eval, true),
+    case net_kernel:start(madoguchi_beam_cookie_test, #{name_domain => shortnames}) of
+        {ok, _} ->
+            true = erlang:set_cookie(?COOKIE),
+            ok;
+        Error ->
+            Error
+    end.
+
+cookie_cleanup(_) ->
+    application:unset_env(madoguchi, beam_eval),
+    net_kernel:stop().
+
+cookie_absent_everywhere() ->
+    Cookie = atom_to_binary(?COOKIE),
+    {ok, Holder} = state_server:start(#{peer => ?COOKIE, name => "MadoguchiTestCookie42"}),
+    {ok, Log} = madoguchi_beam_log_buffer:start_link(#{size => 20, level => debug}),
+    unlink(Log),
+    try
+        ?LOG_WARNING("cookie ~p", [?COOKIE]),
+        ?LOG_WARNING(#{cookie_holder => ?COOKIE}),
+        Calls = [
+            {madoguchi_beam_node, #{}},
+            {madoguchi_beam_tree, #{~"application" => ~"kernel", ~"depth" => 8}},
+            {madoguchi_beam_process, #{~"process" => ~"auth"}},
+            {madoguchi_beam_state, #{~"process" => ~"auth"}},
+            {madoguchi_beam_state, #{~"process" => ~"net_kernel"}},
+            {madoguchi_beam_state, #{~"process" => pid_bin(Holder)}},
+            {madoguchi_beam_logs, #{}},
+            {madoguchi_beam_module, #{~"module" => ~"auth"}},
+            {madoguchi_beam_ets, #{~"limit" => 1000}},
+            {madoguchi_beam_eval, #{~"code" => ~"erlang:get_cookie()."}},
+            {madoguchi_beam_eval, #{~"code" => ~"atom_to_binary(erlang:get_cookie())."}},
+            {madoguchi_beam_eval, #{~"code" => ~"atom_to_list(erlang:get_cookie())."}},
+            {madoguchi_beam_eval, #{~"code" => ~"io:format(\"~s\", [erlang:get_cookie()])."}},
+            {madoguchi_beam_eval, #{~"code" => ~"sys:get_state(auth)."}}
+        ],
+        Outputs = [output(M:call(A)) || {M, A} <- Calls],
+        [?assertNot(has(Cookie, O)) || O <- Outputs],
+        ?assert(has(~"[redacted]", lists:nth(6, Outputs))),
+        ?assert(has(~"credentials", lists:nth(4, Outputs)))
+    after
+        gen_server:stop(Log),
+        gen_server:stop(Holder)
+    end.
+
+output({ok, Out}) -> Out;
+output({error, Out}) -> Out.

@@ -11,9 +11,14 @@ madoguchi_beam_log_buffer:child_spec(#{size => 500, level => info})
 While it runs it owns a public ETS table and a `logger` handler (id
 `madoguchi_beam`) that writes each event, formatted on one line and capped at
 2048 bytes, into one of `size` slots (default 500, at most 10000). The oldest
-event is overwritten first. Values under sensitive-looking keys of a map
-report are redacted before formatting. Stopping the process removes the
-handler.
+event is overwritten first. Report messages and format arguments pass through
+`madoguchi_beam:scrub/1` before formatting, so values under sensitive-looking
+keys and the distribution cookie are redacted at every level. Stopping the
+process removes the handler; a restart after a kill replaces the stale one.
+
+The table is public: any process on the node can read the captured events.
+That is fine on a development node and one more reason not to run this
+elsewhere.
 """.
 -behaviour(gen_server).
 
@@ -89,6 +94,7 @@ init(Opts) ->
     Level = maps:get(level, Opts, info),
     _ = ets:new(?TAB, [named_table, public, set, {write_concurrency, true}]),
     true = ets:insert(?TAB, {seq, 0}),
+    _ = logger:remove_handler(?HANDLER),
     case logger:add_handler(?HANDLER, ?MODULE, #{level => Level, config => #{size => Size}}) of
         ok -> {ok, #{}};
         {error, Reason} -> {stop, Reason}
@@ -131,9 +137,14 @@ format(Event) ->
         depth => 20,
         template => [time, " ", level, " ", {pid, [pid, " "], []}, {mfa, [mfa, " "], []}, msg]
     },
-    madoguchi_beam:text(logger_formatter:format(redact(Event), Config)).
+    madoguchi_beam:text(logger_formatter:format(scrub(Event), Config)).
 
-redact(#{msg := {report, Report}} = Event) when is_map(Report) ->
-    Event#{msg := {report, madoguchi_beam:redact(Report)}};
-redact(Event) ->
+scrub(#{msg := {report, Report}} = Event) ->
+    case madoguchi_beam:scrub(Report) of
+        Scrubbed when is_map(Scrubbed); is_list(Scrubbed) -> Event#{msg := {report, Scrubbed}};
+        _ -> Event#{msg := {report, #{report => '[redacted]'}}}
+    end;
+scrub(#{msg := {Format, Args}} = Event) when is_list(Args) ->
+    Event#{msg := {Format, [madoguchi_beam:scrub(A) || A <- Args]}};
+scrub(Event) ->
     Event.

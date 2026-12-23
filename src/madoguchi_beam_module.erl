@@ -9,6 +9,7 @@ See `m:madoguchi_beam`.
 -export([name/0, description/0, input_schema/0, annotations/0, call/1]).
 
 -define(MODULEDOC_BYTES, 4096).
+-define(MAX_NAME, 255).
 
 -spec name() -> binary().
 name() -> ~"beam_module_info".
@@ -35,6 +36,8 @@ annotations() ->
     #{title => ~"Module info", readOnlyHint => true, openWorldHint => false}.
 
 -spec call(map()) -> {ok, binary()} | {error, binary()}.
+call(#{~"function" := F}) when not is_binary(F); byte_size(F) > ?MAX_NAME ->
+    {error, ~"function must be a name of at most 255 bytes"};
 call(#{~"module" := Name} = Args) when is_binary(Name) ->
     case module(Name) of
         {ok, Mod} -> describe(Mod, maps:get(~"function", Args, undefined));

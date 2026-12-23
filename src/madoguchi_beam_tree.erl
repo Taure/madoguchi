@@ -11,6 +11,7 @@ application, as indented text. See `m:madoguchi_beam`.
 -define(DEPTH, 4).
 -define(MAX_DEPTH, 8).
 -define(MAX_CHILDREN, 25).
+-define(MAX_LISTED, 1000).
 -define(TIMEOUT, 5000).
 
 -spec name() -> binary().
@@ -82,13 +83,21 @@ walk(Sup, Depth) ->
 children(_Sup, Level, Depth) when Level > Depth ->
     [];
 children(Sup, Level, Depth) ->
-    try supervisor:which_children(Sup) of
-        Children ->
-            {Shown, Rest} = take(Children, ?MAX_CHILDREN),
+    try count(supervisor:count_children(Sup)) of
+        N when N > ?MAX_LISTED ->
+            [[indent(Level), io_lib:format("(~b children, not listed)\n", [N])]];
+        _ ->
+            {Shown, Rest} = take(supervisor:which_children(Sup), ?MAX_CHILDREN),
             [child(C, Level, Depth) || C <- Shown] ++ more(Level, length(Rest))
     catch
         _:_ -> [[indent(Level), "(not responding)\n"]]
     end.
+
+count(Counts) ->
+    lists:sum([
+        N
+     || {Kind, N} <- Counts, Kind =:= workers orelse Kind =:= supervisors, is_integer(N)
+    ]).
 
 take(List, N) when length(List) =< N -> {List, []};
 take(List, N) -> lists:split(N, List).

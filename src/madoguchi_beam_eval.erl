@@ -12,7 +12,8 @@ refuses to run unless the `madoguchi` application env `beam_eval` is `true`:
 [{madoguchi, [{beam_eval, true}]}].
 ```
 
-Each call is logged at `notice` (`mcp_beam_eval`). The expressions run in a
+Each call is logged at `notice` (`mcp_beam_eval`) with the code's size and
+hash, not the code, which may carry secrets. The expressions run in a
 fresh, unlinked process with a heap cap and a timeout (default 5000 ms, at
 most 30000 ms); a process that runs over is killed. Output written with
 `io:format/2` and friends is captured (up to 8192 bytes) instead of reaching
@@ -21,7 +22,12 @@ The result is rendered like every other tool output: depth-limited, redacted,
 size-capped.
 
 What it does not contain: processes the code spawns outlive the call; scanning
-the code creates its atoms; the code can do anything the node can.
+the code creates its atoms; the code can do anything the node can, and the
+cookie redaction on its output is no barrier to code that wants the cookie.
+
+Prefer the stdio transport for a server that lists it, so no socket exists,
+and never allow-list it in the client (in Claude Code, keep
+`mcp__<server>__beam_eval` out of `permissions.allow`) so every call asks.
 """.
 -behaviour(madoguchi_tool).
 
@@ -80,10 +86,13 @@ call(Args) ->
 
 start(#{~"code" := Code} = Args) when is_binary(Code), byte_size(Code) =< ?MAX_CODE ->
     Timeout = timeout(maps:get(~"timeout", Args, ?TIMEOUT)),
-    ?LOG_NOTICE(#{event => mcp_beam_eval, code => Code}),
+    ?LOG_NOTICE(#{event => mcp_beam_eval, bytes => byte_size(Code), hash => erlang:phash2(Code)}),
     Capture = spawn(?MODULE, capture, [self()]),
     Result = madoguchi_beam:run(?MODULE, eval, [Code, Capture], Timeout),
-    reply(Result, output(Capture));
+    case reply(Result, output(Capture)) of
+        {ok, Text} -> {ok, madoguchi_beam:text(Text)};
+        {error, Text} -> {error, madoguchi_beam:text(Text)}
+    end;
 start(#{~"code" := Code}) when is_binary(Code) ->
     {error, ~"code is too long"};
 start(_) ->
