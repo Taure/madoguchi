@@ -98,6 +98,37 @@ carries `structuredContent`. Content is not limited to text - build blocks with
   listener, or call `madoguchi:dispatch/2` from a Nova controller / Plug. The
   [getting-started guide](docs/getting-started.md) shows the Nova pattern.
 
+## Let an agent look inside your running node
+
+`madoguchi_beam` is an opt-in tool set, in the spirit of Elixir's Tidewave,
+that lets a coding agent introspect the live BEAM node it is working on, so
+it checks its work against the running system instead of guessing. Add it to
+a server on a development node and serve it with `madoguchi_beam:start_http/2`,
+which binds loopback and refuses every browser request:
+
+```erlang
+Server = #{name => ~"myapp-dev", version => ~"1.0.0", tools => madoguchi_beam:tools()},
+{ok, _} = madoguchi_beam:start_http(Server, #{port => 4040}).
+```
+
+Then point Claude Code at it in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "myapp": {"type": "http", "url": "http://127.0.0.1:4040/mcp"}
+  }
+}
+```
+
+Tools: `beam_node`, `beam_supervision_tree`, `beam_process_info`,
+`beam_recent_logs`, `beam_module_info` and `beam_ets_tables`. Every output is
+depth-limited, size-capped and redacted, the distribution cookie included.
+`beam_process_state` and `beam_eval` are separate opt-ins, and `beam_eval`
+also needs a config flag. Development nodes only; see the
+[guide](docs/getting-started.md#introspecting-a-running-node) and
+[ADR 0011](docs/adr/0011-beam-introspection-tools.md).
+
 ## Roadmap
 
 Deferred from this core: a `madoguchi_nova` bridge (config-driven controller +
