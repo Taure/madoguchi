@@ -218,20 +218,23 @@ options so keepalives hold a quiet stream open.
 
 `madoguchi_beam` is an opt-in set of tools that lets a coding agent look
 inside the node it is connected to: the node itself, supervision trees,
-processes and their state, recent logs, module docs and ETS tables. It is for
-development nodes. Nothing here is registered unless you list it.
+processes, recent logs, module docs and ETS tables. It is for development
+nodes. Nothing here is registered unless you list it.
 
-Start a server from your app (or a `dev` profile) on loopback:
+Serve it with `madoguchi_beam:start_http/2`:
 
 ```erlang
 Server = #{name => ~"myapp-dev", version => ~"1.0.0", tools => madoguchi_beam:tools()},
-{ok, _} = madoguchi:start_http(Server, #{port => 4040, allowed_origins => []}).
+{ok, _} = madoguchi_beam:start_http(Server, #{port => 4040}).
 ```
 
-`allowed_origins => []` rejects every request that carries an `Origin`
-header, that is every request a browser makes, which closes the DNS-rebinding
-path to these tools. Command-line agents send no `Origin` and are not
-affected.
+It is `madoguchi:start_http/2` with `ip` forced to `127.0.0.1` and
+`allowed_origins` forced to `[]`, whatever you pass. The second one rejects
+every request that carries an `Origin` header, that is every request a
+browser makes, which closes the DNS-rebinding path to these tools.
+Command-line agents send no `Origin` and are not affected. Do not serve these
+tools through plain `madoguchi:start_http/2`: its default `same_host` origin
+check does not stop DNS rebinding.
 
 Point Claude Code at the node with a `.mcp.json` in your project:
 
@@ -248,9 +251,8 @@ The tools:
 | Tool | What it returns |
 | --- | --- |
 | `beam_node` | OTP release, ERTS version, uptime, memory, process/port/atom counts and limits, running applications |
-| `beam_supervision_tree` | an application's supervision tree, at most 25 children per supervisor |
+| `beam_supervision_tree` | an application's supervision tree, at most 25 children per supervisor; supervisors with over 1000 children are counted, not listed |
 | `beam_process_info` | one process: current function, status, message queue length (never the messages), memory, links, ancestors |
-| `beam_process_state` | `sys:get_state/2` of a process, redacted and capped |
 | `beam_recent_logs` | the newest log events from `madoguchi_beam_log_buffer` |
 | `beam_module_info` | a module's exports and docs, or one function's docs |
 | `beam_ets_tables` | ETS tables by memory, metadata only, never contents |
@@ -258,7 +260,8 @@ The tools:
 Every output is bounded: nested terms stop at a depth limit, collections at a
 node budget, binaries at 512 bytes, the whole text at 16 KiB. Values under
 keys that look sensitive (`password`, `secret`, `token`, `cookie`,
-`session`, ...) print as `'[redacted]'`; add your own with
+`session`, ...) print as `'[redacted]'`, and so does the node's distribution
+cookie wherever it appears; add your own keys with
 `{madoguchi, [{beam_redact, [~"iban"]}]}`. Redaction matches keys, so a secret
 held in a record field or a plain string can still show.
 
@@ -269,27 +272,56 @@ tree:
 madoguchi_beam_log_buffer:child_spec(#{size => 500, level => info})
 ```
 
+Its ETS table is public, so any process on the node can read the captured
+events. Log output and process state are prefixed with a line telling the
+agent they are untrusted data: a log line can carry text an attacker wrote.
+
+### `beam_process_state`
+
+`madoguchi_beam:tools(#{state => true})` adds `beam_process_state`, the state
+of an OTP process. It reads `sys:get_status/2` and returns only the `State`
+section, so a `format_status/1` callback that hides fields keeps them hidden.
+It reads only `proc_lib` processes, and refuses the ones that hold node
+credentials or configuration (`auth`, `net_kernel`, `init`,
+`application_controller`, `logger` and a few more).
+
 ### `beam_eval`
 
 `beam_eval` evaluates Erlang expressions on the node and returns the value
 and anything printed. It runs arbitrary code, so it is off twice over. List
-it:
+it, and enable it in a config file that only a development profile loads:
 
 ```erlang
-tools => madoguchi_beam:tools(#{eval => true})
+tools => madoguchi_beam:tools(#{eval => madoguchi_beam:eval_enabled()})
 ```
 
-and enable it in the node's config, ideally only in a dev config file:
-
 ```erlang
+%% rebar.config
+{profiles, [{dev, [{shell, [{config, "config/dev.config"}]}]}]}.
+
 %% config/dev.config
 [{madoguchi, [{beam_eval, true}]}].
 ```
 
-Without both, it answers with an error. Each call is logged at `notice`, runs
-in a fresh process with a heap cap and a timeout (default 5 s, at most 30 s),
-and its output goes back to the agent, never to the node's stdout. Processes
-the code spawns outlive the call.
+Without both, it answers with an error. Each call is logged at `notice` with
+the code's size and hash, runs in a fresh process with a heap cap and a
+timeout (default 5 s, at most 30 s), and its output goes back to the agent,
+never to the node's stdout. Processes the code spawns outlive the call.
+
+Two more rules for a server that lists it:
+
+- Prefer the stdio transport. Let the client launch the dev node and talk to
+  it over stdin/stdout (`madoguchi_stdio:start_link/1` in your dev
+  supervision tree, with logs on stderr and nothing else printing to stdout),
+  so no socket exists that anything
+  else could reach.
+- Never allow-list it in the client. In Claude Code, keep
+  `mcp__myapp__beam_eval` out of `permissions.allow`, so every call asks you
+  first.
+
+Over HTTP, `beam_eval` is safe only on a single-user machine: any local
+process can reach a loopback port. Anything wider needs request
+authentication, which madoguchi does not have yet.
 
 ## Calling it
 
