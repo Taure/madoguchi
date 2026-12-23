@@ -214,6 +214,83 @@ several servers name them apart, for example `group => {myapp, ~"calculator"}`. 
 your own listener, set `reset_idle_timeout_on_send => true` in its protocol
 options so keepalives hold a quiet stream open.
 
+## Introspecting a running node
+
+`madoguchi_beam` is an opt-in set of tools that lets a coding agent look
+inside the node it is connected to: the node itself, supervision trees,
+processes and their state, recent logs, module docs and ETS tables. It is for
+development nodes. Nothing here is registered unless you list it.
+
+Start a server from your app (or a `dev` profile) on loopback:
+
+```erlang
+Server = #{name => ~"myapp-dev", version => ~"1.0.0", tools => madoguchi_beam:tools()},
+{ok, _} = madoguchi:start_http(Server, #{port => 4040, allowed_origins => []}).
+```
+
+`allowed_origins => []` rejects every request that carries an `Origin`
+header, that is every request a browser makes, which closes the DNS-rebinding
+path to these tools. Command-line agents send no `Origin` and are not
+affected.
+
+Point Claude Code at the node with a `.mcp.json` in your project:
+
+```json
+{
+  "mcpServers": {
+    "myapp": {"type": "http", "url": "http://127.0.0.1:4040/mcp"}
+  }
+}
+```
+
+The tools:
+
+| Tool | What it returns |
+| --- | --- |
+| `beam_node` | OTP release, ERTS version, uptime, memory, process/port/atom counts and limits, running applications |
+| `beam_supervision_tree` | an application's supervision tree, at most 25 children per supervisor |
+| `beam_process_info` | one process: current function, status, message queue length (never the messages), memory, links, ancestors |
+| `beam_process_state` | `sys:get_state/2` of a process, redacted and capped |
+| `beam_recent_logs` | the newest log events from `madoguchi_beam_log_buffer` |
+| `beam_module_info` | a module's exports and docs, or one function's docs |
+| `beam_ets_tables` | ETS tables by memory, metadata only, never contents |
+
+Every output is bounded: nested terms stop at a depth limit, collections at a
+node budget, binaries at 512 bytes, the whole text at 16 KiB. Values under
+keys that look sensitive (`password`, `secret`, `token`, `cookie`,
+`session`, ...) print as `'[redacted]'`; add your own with
+`{madoguchi, [{beam_redact, [~"iban"]}]}`. Redaction matches keys, so a secret
+held in a record field or a plain string can still show.
+
+`beam_recent_logs` reads a ring buffer you start in your own supervision
+tree:
+
+```erlang
+madoguchi_beam_log_buffer:child_spec(#{size => 500, level => info})
+```
+
+### `beam_eval`
+
+`beam_eval` evaluates Erlang expressions on the node and returns the value
+and anything printed. It runs arbitrary code, so it is off twice over. List
+it:
+
+```erlang
+tools => madoguchi_beam:tools(#{eval => true})
+```
+
+and enable it in the node's config, ideally only in a dev config file:
+
+```erlang
+%% config/dev.config
+[{madoguchi, [{beam_eval, true}]}].
+```
+
+Without both, it answers with an error. Each call is logged at `notice`, runs
+in a fresh process with a heap cap and a timeout (default 5 s, at most 30 s),
+and its output goes back to the agent, never to the node's stdout. Processes
+the code spawns outlive the call.
+
 ## Calling it
 
 Any MCP client speaks the same protocol. A raw `tools/call` over HTTP:

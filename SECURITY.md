@@ -36,6 +36,16 @@ enforces the MCP Streamable HTTP security and interop MUSTs:
   CR or LF, so no process can inject SSE fields into it; `madoguchi:notify/2`
   always sends single-line JSON.
 
+## BEAM introspection tools
+
+`madoguchi_beam` (ADR 0011) is opt-in and meant for development nodes. Its
+tools read live process state, log events and table metadata. Serve them on
+loopback with `allowed_origins => []` so no browser can reach them through
+DNS rebinding. Outputs are capped and values under sensitive-looking keys are
+redacted, but redaction matches keys only. `beam_eval` runs arbitrary code;
+it works only when both listed (`madoguchi_beam:tools(#{eval => true})`)
+and enabled (`{madoguchi, [{beam_eval, true}]}`), and every call is logged.
+
 Client-facing error bodies are generic; rejection details are logged via
 `?LOG_*` reports and never leaked to the client. A token-verification seam for
 authorization is planned; a full OAuth authorization server is out of scope and
