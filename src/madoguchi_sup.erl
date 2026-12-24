@@ -10,6 +10,7 @@ it.
 
 -export([start_link/0, init/1]).
 
+-doc false.
 -spec start_link() -> {ok, pid()} | {error, term()}.
 start_link() ->
     case supervisor:start_link({local, ?MODULE}, ?MODULE, []) of
@@ -18,6 +19,7 @@ start_link() ->
         {error, Reason} -> {error, Reason}
     end.
 
+-doc false.
 -spec init([]) -> {ok, {supervisor:sup_flags(), [supervisor:child_spec()]}}.
 init([]) ->
     Children = [

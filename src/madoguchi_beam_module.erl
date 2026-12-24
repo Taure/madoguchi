@@ -11,13 +11,16 @@ See `m:madoguchi_beam`.
 -define(MODULEDOC_BYTES, 4096).
 -define(MAX_NAME, 255).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_module_info".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"A module's exported functions with the first line of each doc, and its module doc; or, with `function`, the full signature and docs of that function. Works for any module on the code path.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{
@@ -31,10 +34,12 @@ input_schema() ->
         ~"required" => [~"module"]
     }.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{title => ~"Module info", readOnlyHint => true, openWorldHint => false}.
 
+-doc false.
 -spec call(map()) -> {ok, binary()} | {error, binary()}.
 call(#{~"function" := F}) when not is_binary(F); byte_size(F) > ?MAX_NAME ->
     {error, ~"function must be a name of at most 255 bytes"};

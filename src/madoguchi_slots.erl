@@ -27,6 +27,7 @@ ends, even if no more come.
     flush := boolean()
 }.
 
+-doc false.
 -spec start_link() -> gen_server:start_ret().
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
@@ -46,6 +47,7 @@ count(Key) ->
         N when is_integer(N), N >= 0 -> N
     end.
 
+-doc false.
 -spec init([]) -> {ok, state()}.
 init([]) ->
     {ok, #{
@@ -56,6 +58,7 @@ init([]) ->
         flush => false
     }}.
 
+-doc false.
 -spec handle_call(term(), gen_server:from(), state()) -> {reply, term(), state()}.
 handle_call({acquire, Limits}, {Pid, _}, #{counts := Counts} = State) when is_list(Limits) ->
     case [Key || {Key, Max} <- Limits, maps:get(Key, Counts, 0) >= Max] of
@@ -73,10 +76,12 @@ handle_call({count, Key}, _From, #{counts := Counts} = State) ->
 handle_call(_Msg, _From, State) ->
     {reply, {error, unknown_call}, State}.
 
+-doc false.
 -spec handle_cast(term(), state()) -> {noreply, state()}.
 handle_cast(_Msg, State) ->
     {noreply, State}.
 
+-doc false.
 -spec handle_info(term(), state()) -> {noreply, state()}.
 handle_info({{'DOWN', Keys}, _Ref, process, _Pid, _Reason}, #{counts := Counts} = State) when
     is_list(Keys)

@@ -41,13 +41,16 @@ and never allow-list it in the client (in Claude Code, keep
 -define(MAX_CODE, 16384).
 -define(MAX_OUTPUT, 8192).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_eval".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"Evaluate Erlang expressions on the running node (development only) and return the value of the last one plus anything printed. Example: `lists:sum([1,2,3]).` Each call runs in a fresh process with no bindings carried over.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{
@@ -67,6 +70,7 @@ input_schema() ->
         ~"required" => [~"code"]
     }.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{
@@ -77,6 +81,7 @@ annotations() ->
         openWorldHint => true
     }.
 
+-doc false.
 -spec call(map()) -> {ok, binary()} | {error, binary()}.
 call(Args) ->
     case madoguchi_beam:eval_enabled() of

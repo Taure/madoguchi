@@ -32,6 +32,7 @@ elsewhere.
 -define(MAX_SIZE, 10000).
 -define(EVENT_BYTES, 2048).
 
+-doc "Buffer options: `size` events kept (default 500, at most 10000) and the lowest `level` captured (default `info`).".
 -type opts() :: #{size => pos_integer(), level => logger:level()}.
 
 -export_type([opts/0]).

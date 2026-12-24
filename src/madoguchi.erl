@@ -23,6 +23,11 @@ holding one open, for example after a code load changes the tool list.
 
 -export_type([server/0, http_opts/0, notifications/0]).
 
+-doc """
+A server definition: its `name` and `version`, the tool modules it serves, and
+optional resource providers, prompts, display `title`, `icons` and
+`notifications` settings.
+""".
 -type server() :: #{
     name := binary(),
     version := binary(),
@@ -43,6 +48,7 @@ restart refetches the tool list.
 """.
 -type notifications() :: #{group => term(), on_open => [binary()]}.
 
+-doc "Listener options for `start_http/2`; see that function for each option and its default.".
 -type http_opts() :: #{
     port => inet:port_number(),
     ip => inet:ip_address(),
@@ -59,6 +65,13 @@ restart refetches the tool list.
 Route a JSON-RPC message against a server definition. Accepts a raw JSON binary
 (decoded here) or an already-decoded map. Returns `{reply, Response}` to send
 back, or `noreply` for a notification.
+
+```erlang
+1> madoguchi:dispatch(<<"not json">>, #{name => <<"demo">>, version => <<"1.0.0">>, tools => []}).
+{reply,#{error =>
+             #{code => -32700,message => <<"Parse error">>},
+         id => null,jsonrpc => <<"2.0">>}}
+```
 """.
 -spec dispatch(binary() | map(), server()) -> {reply, map()} | noreply.
 dispatch(Body, Server) when is_binary(Body) ->
@@ -176,7 +189,14 @@ at_least(Opts, Name, Default, Min) ->
         _ -> {error, Name}
     end.
 
--doc "The `pg` scope madoguchi's application runs for notification streams.".
+-doc """
+The `pg` scope madoguchi's application runs for notification streams.
+
+```erlang
+1> madoguchi:scope().
+madoguchi_pg
+```
+""".
 -spec scope() -> atom().
 scope() ->
     madoguchi_pg.

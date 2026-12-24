@@ -57,11 +57,17 @@ the next report of the same kind, however much later.
 -define(LOG_INTERVAL, 10000).
 -define(LIMITED, [bad_option, scope_down, origin_rejected, bad_version]).
 
+-doc "The handler state: a server definition, or one paired with its listener options.".
 -type state() :: madoguchi:server() | {madoguchi:server(), madoguchi:http_opts()}.
 -type stream() :: #{
     keepalive := pos_integer(), deadline := integer(), refs := #{reference() => pid()}
 }.
 
+-doc """
+Cowboy handler callback: serve one request against the server definition, or
+`{Server, Opts}` with the listener options of `madoguchi:start_http/2`. A route
+module may wrap it, to authenticate first, say.
+""".
 -spec init(cowboy_req:req(), state()) -> {ok, cowboy_req:req(), state()}.
 init(Req0, State) ->
     {Server, Opts} = unpack(State),

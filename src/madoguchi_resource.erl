@@ -28,6 +28,7 @@ List providers in the server definition under `resources`:
 
 -export_type([resource/0, template/0, contents/0]).
 
+-doc "A static resource descriptor, as listed in `resources/list`.".
 -type resource() :: #{
     uri := binary(),
     name := binary(),
@@ -36,6 +37,7 @@ List providers in the server definition under `resources`:
     title => binary()
 }.
 
+-doc "A URI-template descriptor, as listed in `resources/templates/list`.".
 -type template() :: #{
     uriTemplate := binary(),
     name := binary(),
@@ -44,6 +46,7 @@ List providers in the server definition under `resources`:
     title => binary()
 }.
 
+-doc "The contents of a resource: `text` for text, `blob` for base64 binary data.".
 -type contents() :: #{
     uri := binary(),
     mimeType => binary(),
@@ -51,8 +54,14 @@ List providers in the server definition under `resources`:
     blob => binary()
 }.
 
+-doc "The static resource descriptors a client sees in `resources/list`.".
 -callback list() -> [resource()].
+-doc "The URI-template descriptors for `resources/templates/list`.".
 -callback templates() -> [template()].
+-doc """
+Read a requested URI. Return `{error, not_found}` for an unknown URI or
+`{error, Message}` for a read failure.
+""".
 -callback read(Uri :: binary()) -> {ok, [contents()]} | {error, not_found} | {error, binary()}.
 
 -optional_callbacks([templates/0]).
@@ -93,7 +102,15 @@ read([Mod | Rest], Uri) ->
                 iolist_to_binary(io_lib:format("resource read crashed: ~tp:~tp", [Class, Reason]))}
     end.
 
--doc "Build a text resource-contents block.".
+-doc """
+Build a text resource-contents block.
+
+```erlang
+1> madoguchi_resource:text(<<"file:///notes.txt">>, <<"hello">>).
+#{text => <<"hello">>,uri => <<"file:///notes.txt">>,
+  mimeType => <<"text/plain">>}
+```
+""".
 -spec text(binary(), binary()) -> contents().
 text(Uri, Text) ->
     #{uri => Uri, mimeType => ~"text/plain", text => Text}.

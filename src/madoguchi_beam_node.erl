@@ -4,21 +4,26 @@
 
 -export([name/0, description/0, input_schema/0, annotations/0, call/1]).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_node".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"Overview of the running BEAM node: OTP release, ERTS version, uptime, memory, process/port/atom counts and limits, schedulers, and the running applications with their versions.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{~"type" => ~"object", ~"properties" => #{}}.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{title => ~"Node overview", readOnlyHint => true, openWorldHint => false}.
 
+-doc false.
 -spec call(map()) -> {ok, binary()}.
 call(_Args) ->
     {Uptime, _} = erlang:statistics(wall_clock),

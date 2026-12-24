@@ -55,7 +55,9 @@ are replaced by `'[redacted]'`, and the rendered text is capped at
     ~"session"
 ]).
 
+-doc "Options for `render/2`: the nesting `depth` and the node `budget`.".
 -type render_opts() :: #{depth => pos_integer(), budget => pos_integer()}.
+-doc "Options for `tools/1`: `state` adds `beam_process_state`, `eval` adds `beam_eval`.".
 -type tool_opts() :: #{eval => boolean(), state => boolean()}.
 
 -export_type([render_opts/0, tool_opts/0]).
@@ -98,7 +100,14 @@ start_http(Server, Opts) ->
 eval_enabled() ->
     application:get_env(madoguchi, beam_eval) =:= {ok, true}.
 
--doc "The cap, in bytes, on any one tool output.".
+-doc """
+The cap, in bytes, on any one tool output.
+
+```erlang
+1> madoguchi_beam:max_bytes().
+16384
+```
+""".
 -spec max_bytes() -> pos_integer().
 max_bytes() -> ?MAX_BYTES.
 
@@ -156,6 +165,11 @@ scrub_text(Bin, [_ | Rest]) ->
 -doc """
 Replace the values under sensitive-looking keys of a map with
 `'[redacted]'`, one level deep. `scrub/1` redacts at every level.
+
+```erlang
+1> madoguchi_beam:redact(#{user => <<"bob">>, api_key => <<"k-123">>}).
+#{user => <<"bob">>,api_key => '[redacted]'}
+```
 """.
 -spec redact(map()) -> map().
 redact(Map) ->
@@ -167,7 +181,16 @@ redact(K, V) ->
         false -> V
     end.
 
--doc "Cut a binary to at most `Max` bytes, on a UTF-8 boundary, marking the cut.".
+-doc """
+Cut a binary to at most `Max` bytes, on a UTF-8 boundary, marking the cut.
+
+```erlang
+1> madoguchi_beam:clip(<<"short">>, 64).
+<<"short">>
+2> madoguchi_beam:clip(binary:copy(<<"a">>, 40), 32).
+<<"aaaaaaaaaaaaaaaa\n...(truncated)">>
+```
+""".
 -spec clip(binary(), pos_integer()) -> binary().
 clip(Bin, Max) when byte_size(Bin) =< Max ->
     Bin;

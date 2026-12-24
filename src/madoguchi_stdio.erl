@@ -27,6 +27,7 @@ and `listChanged` is not advertised.
 
 -export([start/1, start_link/1, run/2]).
 
+-doc "The `read` and `write` funs `run/2` uses for I/O; `read` returns `eof` at end of input.".
 -type io_funs() :: #{
     read := fun(() -> binary() | eof),
     write := fun((iodata()) -> ok)
