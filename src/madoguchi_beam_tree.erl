@@ -14,13 +14,16 @@ application, as indented text. See `m:madoguchi_beam`.
 -define(MAX_LISTED, 1000).
 -define(TIMEOUT, 5000).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_supervision_tree".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"Supervision tree of a running OTP application: each child's type, id, pid and registered name. Supervisors with many children list the first 25.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{
@@ -37,10 +40,12 @@ input_schema() ->
         ~"required" => [~"application"]
     }.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{title => ~"Supervision tree", readOnlyHint => true, openWorldHint => false}.
 
+-doc false.
 -spec call(map()) -> {ok, binary()} | {error, binary()}.
 call(#{~"application" := Name} = Args) when is_binary(Name) ->
     Depth = depth(maps:get(~"depth", Args, ?DEPTH)),

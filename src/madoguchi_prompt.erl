@@ -27,24 +27,32 @@ List prompt modules in the server definition under `prompts`:
 
 -export_type([argument/0, message/0, role/0]).
 
+-doc "The author of a prompt message.".
 -type role() :: user | assistant.
 
+-doc "A named argument a client may supply when instantiating a prompt.".
 -type argument() :: #{
     name := binary(),
     description => binary(),
     required => boolean()
 }.
 
+-doc "A rendered prompt message: a role and one content block.".
 -type message() :: #{
     role := role(),
     content := madoguchi_tool:content()
 }.
 
+-doc "The prompt's name, unique within the server.".
 -callback name() -> binary().
+-doc "A description of the prompt, shown in `prompts/list`.".
 -callback description() -> binary().
+-doc "The named arguments a client may supply.".
 -callback arguments() -> [argument()].
+-doc "Render the prompt from the decoded `arguments` map, optionally with a description.".
 -callback get(Arguments :: map()) ->
     {ok, [message()]} | {ok, binary(), [message()]} | {error, binary()}.
+-doc "Icons a client may show for the prompt.".
 -callback icons() -> [madoguchi_tool:icon()].
 
 -optional_callbacks([arguments/0, icons/0]).
@@ -110,7 +118,15 @@ render(Mod, Arguments) ->
             {error, iolist_to_binary(io_lib:format("prompt crashed: ~tp:~tp", [Class, Reason]))}
     end.
 
--doc "Build a user message with a text content block.".
+-doc """
+Build a user message with a text content block.
+
+```erlang
+1> madoguchi_prompt:user(<<"Summarise this">>).
+#{role => user,
+  content => #{type => text,text => <<"Summarise this">>}}
+```
+""".
 -spec user(binary()) -> message().
 user(Text) -> message(user, madoguchi_tool:text(Text)).
 

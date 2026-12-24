@@ -27,13 +27,16 @@ reports the message queue length, never the messages. See `m:madoguchi_beam`.
     {dictionary, '$initial_call'}
 ]).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_process_info".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"Information about one process: current function, initial call, status, message queue length (not its contents), memory, reductions, links, monitors and ancestors. Pass a registered name or a pid like <0.123.0>.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{
@@ -47,10 +50,12 @@ input_schema() ->
         ~"required" => [~"process"]
     }.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{title => ~"Process info", readOnlyHint => true, openWorldHint => false}.
 
+-doc false.
 -spec call(map()) -> {ok, binary()} | {error, binary()}.
 call(#{~"process" := Ref}) ->
     case madoguchi_beam:pid(Ref) of

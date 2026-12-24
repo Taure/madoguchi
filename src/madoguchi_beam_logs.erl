@@ -12,13 +12,16 @@ MCP tool `beam_recent_logs`: recent log events from
 -define(MAX_LIMIT, 500).
 -define(LEVELS, [emergency, alert, critical, error, warning, notice, info, debug]).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_recent_logs".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"The most recent log events on the node, oldest first, one per line. Filter by minimum level. Events come from a bounded in-memory buffer, so old events are gone.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{
@@ -38,10 +41,12 @@ input_schema() ->
         }
     }.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{title => ~"Recent logs", readOnlyHint => true, openWorldHint => false}.
 
+-doc false.
 -spec call(map()) -> {ok, binary()} | {error, binary()}.
 call(Args) ->
     Limit = limit(maps:get(~"limit", Args, ?LIMIT)),

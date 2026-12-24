@@ -10,13 +10,16 @@ metadata only, never contents. See `m:madoguchi_beam`.
 -define(LIMIT, 50).
 -define(MAX_LIMIT, 1000).
 
+-doc false.
 -spec name() -> binary().
 name() -> ~"beam_ets_tables".
 
+-doc false.
 -spec description() -> binary().
 description() ->
     ~"ETS tables on the node, largest memory first: name, type, protection, object count, memory in bytes and owner. Metadata only, never table contents.".
 
+-doc false.
 -spec input_schema() -> map().
 input_schema() ->
     #{
@@ -31,10 +34,12 @@ input_schema() ->
         }
     }.
 
+-doc false.
 -spec annotations() -> madoguchi_tool:annotations().
 annotations() ->
     #{title => ~"ETS tables", readOnlyHint => true, openWorldHint => false}.
 
+-doc false.
 -spec call(map()) -> {ok, binary()}.
 call(Args) ->
     Limit = limit(maps:get(~"limit", Args, ?LIMIT)),
