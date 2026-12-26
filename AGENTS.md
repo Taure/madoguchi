@@ -54,7 +54,9 @@ deferred until a consumer needs it.
   notifications/initialized, tools/list, tools/call, resources/list,
   resources/templates/list, resources/read, prompts/list, prompts/get); the
   Cowboy Streamable HTTP handler + `start_http/stop_http`; the stdio transport
-  (`madoguchi_stdio`).
+  (`madoguchi_stdio`); the opt-in `madoguchi_beam*` introspection tools
+  (ADR 0011), kept outside the core: the core never calls, starts or lists
+  them.
 - **Out (deferred):** a `madoguchi_nova` bridge; a token-verification seam for
   authorization; server-initiated SSE (GET stream); resource/prompt
   subscriptions; completion (`completion/complete`); input-schema validation.

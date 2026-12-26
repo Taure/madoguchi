@@ -178,6 +178,153 @@ Server = #{name => ~"calculator", version => ~"1.0.0",
 `{ok, Description, [message()]}`, or `{error, binary()}`; build messages with
 `madoguchi_prompt:user/1`, `assistant/1`, or `message/2`.
 
+## Telling clients the tools changed
+
+Clients fetch `tools/list` once and keep it. If your tool set can change
+while they are connected (a hot code load, a deploy), turn on notifications:
+
+```erlang
+Server = #{
+    name => ~"calculator",
+    version => ~"1.0.0",
+    tools => [add_tool],
+    notifications => #{on_open => [~"notifications/tools/list_changed"]}
+}.
+```
+
+Over HTTP the server now advertises `tools.listChanged`, and a client may
+open an event stream with a GET on the endpoint (stdio has no stream, so it
+does not advertise it). After a change:
+
+```erlang
+ok = madoguchi:tools_changed(~"calculator").
+```
+
+Every open stream in the group (by default the server's `name`) gets
+`notifications/tools/list_changed`, and the client refetches the list.
+`on_open` sends the same notification as each stream opens, so a client that
+reconnects after a restart refetches too. `madoguchi:notify/2` sends any other
+notification method.
+
+Streams need the `madoguchi` application running (it owns the `pg` scope
+they join); listing `madoguchi` in your app's `applications` starts it.
+`start_http/2` takes `keepalive` (ms between keepalive comments, default
+25000), `max_streams` (per group per node, default 100),
+`max_streams_per_peer` (per peer address within a group, default 4; raise
+it behind a proxy) and `max_stream_age` (ms before a stream ends and the client
+reconnects, default one hour). Groups are cluster-wide, so if you host
+several servers name them apart, for example `group => {myapp, ~"calculator"}`. If you mount the handler on
+your own listener, set `reset_idle_timeout_on_send => true` in its protocol
+options so keepalives hold a quiet stream open.
+
+## Introspecting a running node
+
+`madoguchi_beam` is an opt-in set of tools that lets a coding agent look
+inside the node it is connected to: the node itself, supervision trees,
+processes, recent logs, module docs and ETS tables. It is for development
+nodes. Nothing here is registered unless you list it.
+
+Serve it with `madoguchi_beam:start_http/2`:
+
+```erlang
+Server = #{name => ~"myapp-dev", version => ~"1.0.0", tools => madoguchi_beam:tools()},
+{ok, _} = madoguchi_beam:start_http(Server, #{port => 4040}).
+```
+
+It is `madoguchi:start_http/2` with `ip` forced to `127.0.0.1`,
+`allowed_hosts` forced to `loopback` and `allowed_origins` forced to `[]`,
+whatever you pass. The Host check refuses a DNS-rebound request, and the
+empty origin list rejects every request that carries an `Origin` header,
+that is every request a browser makes. Command-line agents send no `Origin`
+and are not affected.
+
+Point Claude Code at the node with a `.mcp.json` in your project:
+
+```json
+{
+  "mcpServers": {
+    "myapp": {"type": "http", "url": "http://127.0.0.1:4040/mcp"}
+  }
+}
+```
+
+The tools:
+
+| Tool | What it returns |
+| --- | --- |
+| `beam_node` | OTP release, ERTS version, uptime, memory, process/port/atom counts and limits, running applications |
+| `beam_supervision_tree` | an application's supervision tree, at most 25 children per supervisor; supervisors with over 1000 children are counted, not listed |
+| `beam_process_info` | one process: current function, status, message queue length (never the messages), memory, links, ancestors |
+| `beam_recent_logs` | the newest log events from `madoguchi_beam_log_buffer` |
+| `beam_module_info` | a module's exports and docs, or one function's docs |
+| `beam_ets_tables` | ETS tables by memory, metadata only, never contents |
+
+Every output is bounded: nested terms stop at a depth limit, collections at a
+node budget, binaries at 512 bytes, the whole text at 16 KiB. Values under
+keys that look sensitive (`password`, `secret`, `token`, `cookie`,
+`session`, ...) print as `'[redacted]'`, and so does the node's distribution
+cookie wherever it appears; add your own keys with
+`{madoguchi, [{beam_redact, [~"iban"]}]}`. Redaction matches keys, so a secret
+held in a record field or a plain string can still show.
+
+`beam_recent_logs` reads a ring buffer you start in your own supervision
+tree:
+
+```erlang
+madoguchi_beam_log_buffer:child_spec(#{size => 500, level => info})
+```
+
+Its ETS table is public, so any process on the node can read the captured
+events. Log output and process state are prefixed with a line telling the
+agent they are untrusted data: a log line can carry text an attacker wrote.
+
+### `beam_process_state`
+
+`madoguchi_beam:tools(#{state => true})` adds `beam_process_state`, the state
+of an OTP process. It reads `sys:get_status/2` and returns only the `State`
+section, so a `format_status/1` callback that hides fields keeps them hidden.
+It reads only `proc_lib` processes, and refuses the ones that hold node
+credentials or configuration (`auth`, `net_kernel`, `init`,
+`application_controller`, `logger` and a few more).
+
+### `beam_eval`
+
+`beam_eval` evaluates Erlang expressions on the node and returns the value
+and anything printed. It runs arbitrary code, so it is off twice over. List
+it, and enable it in a config file that only a development profile loads:
+
+```erlang
+tools => madoguchi_beam:tools(#{eval => madoguchi_beam:eval_enabled()})
+```
+
+```erlang
+%% rebar.config
+{profiles, [{dev, [{shell, [{config, "config/dev.config"}]}]}]}.
+
+%% config/dev.config
+[{madoguchi, [{beam_eval, true}]}].
+```
+
+Without both, it answers with an error. Each call is logged at `notice` with
+the code's size and hash, runs in a fresh process with a heap cap and a
+timeout (default 5 s, at most 30 s), and its output goes back to the agent,
+never to the node's stdout. Processes the code spawns outlive the call.
+
+Two more rules for a server that lists it:
+
+- Prefer the stdio transport. Let the client launch the dev node and talk to
+  it over stdin/stdout (`madoguchi_stdio:start_link/1` in your dev
+  supervision tree, with logs on stderr and nothing else printing to stdout),
+  so no socket exists that anything
+  else could reach.
+- Never allow-list it in the client. In Claude Code, keep
+  `mcp__myapp__beam_eval` out of `permissions.allow`, so every call asks you
+  first.
+
+Over HTTP, `beam_eval` is safe only on a single-user machine: any local
+process can reach a loopback port. Anything wider needs request
+authentication, which madoguchi does not have yet.
+
 ## Calling it
 
 Any MCP client speaks the same protocol. A raw `tools/call` over HTTP:

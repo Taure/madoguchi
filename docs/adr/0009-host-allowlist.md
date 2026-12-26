@@ -22,10 +22,12 @@ as a public name.
 
 ## Decision
 
-- A new check, `check_host`, runs first in the POST checks: the `Host`
+- A new check, `check_host`, runs first in both the POST checks and the
+  checks on the GET notification stream (ADR 0008): the `Host`
   header (port stripped, compared lower case) must be in `allowed_hosts`.
   A request that fails gets `421 Misdirected Request` and is logged
-  (`mcp_host_rejected`, host clipped to 256 bytes).
+  (`mcp_host_rejected`, host clipped to 256 bytes, rate-limited like the
+  other rejection logs).
 - `allowed_hosts` is `loopback` (`localhost`, `127.0.0.1`, `[::1]`), `any`,
   or a list of host names.
 - `start_http/2` defaults it from `ip`: `loopback` for a loopback bind,
