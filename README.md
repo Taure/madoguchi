@@ -85,8 +85,9 @@ carries `structuredContent`. Content is not limited to text - build blocks with
 
 - **Standalone:** `madoguchi:start_http/1,2` starts a Cowboy listener serving
   the MCP endpoint. It binds `127.0.0.1` by default (set `ip => {0, 0, 0, 0}` to
-  expose it), validates the `Origin` header against `allowed_origins` (DNS-
-  rebinding protection), and enforces `Accept` / `MCP-Protocol-Version`. See
+  expose it), checks the `Host` header against `allowed_hosts` (DNS-rebinding
+  protection), validates the `Origin` header against `allowed_origins`, and
+  enforces `Accept` / `MCP-Protocol-Version`. See
   [SECURITY.md](SECURITY.md).
 - **stdio (local launch):** `madoguchi_stdio:start/1` runs a newline-delimited
   JSON-RPC loop over stdin/stdout - the transport a client uses when it launches

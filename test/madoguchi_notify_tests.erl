@@ -25,6 +25,7 @@ notify_test_() ->
             ?_test(stream_carries_notifications(Ports)),
             ?_test(stream_needs_event_stream_accept(Ports)),
             ?_test(stream_checks_origin(Ports)),
+            ?_test(stream_checks_host(Ports)),
             {timeout, 30, ?_test(cap_holds_under_burst(Ports))},
             ?_test(peer_is_capped(Ports)),
             ?_test(stream_ends_at_max_age(Ports)),
@@ -98,6 +99,11 @@ stream_needs_event_stream_accept(#{a := Port}) ->
 stream_checks_origin(#{a := Port}) ->
     Sock = open(Port, ["Origin: http://evil.example.com\r\n"]),
     ?assertMatch({ok, _}, until(Sock, ~"403", ~"")),
+    gen_tcp:close(Sock).
+
+stream_checks_host(#{a := Port}) ->
+    Sock = open(Port, [], "text/event-stream", "evil.example"),
+    ?assertMatch({ok, _}, until(Sock, ~"421", ~"")),
     gen_tcp:close(Sock).
 
 cap_holds_under_burst(#{a := A, b := B}) ->
@@ -349,9 +355,14 @@ open(Port, Headers) ->
     open(Port, Headers, "text/event-stream").
 
 open(Port, Headers, Accept) ->
+    open(Port, Headers, Accept, "127.0.0.1").
+
+open(Port, Headers, Accept, Host) ->
     {ok, Sock} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
     ok = gen_tcp:send(Sock, [
-        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: ",
+        "GET /mcp HTTP/1.1\r\nHost: ",
+        Host,
+        "\r\nAccept: ",
         Accept,
         "\r\n",
         Headers,

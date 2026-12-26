@@ -86,14 +86,17 @@ tools(Opts) ->
 
 -doc """
 Serve a server definition over HTTP for introspection: `madoguchi:start_http/2`
-with `ip` forced to `{127, 0, 0, 1}` and `allowed_origins` forced to `[]`, so
-the listener is reachable only from this machine and every request that
+with `ip` forced to `{127, 0, 0, 1}`, `allowed_hosts` forced to `loopback` and
+`allowed_origins` forced to `[]`, so the listener is reachable only from this
+machine, a request naming any other `Host` gets `421`, and every request that
 carries an `Origin` header (every browser request, including a DNS-rebinding
 one) gets `403`. Command-line MCP clients send no `Origin`.
 """.
 -spec start_http(madoguchi:server(), madoguchi:http_opts()) -> {ok, pid()} | {error, term()}.
 start_http(Server, Opts) ->
-    madoguchi:start_http(Server, Opts#{ip => {127, 0, 0, 1}, allowed_origins => []}).
+    madoguchi:start_http(Server, Opts#{
+        ip => {127, 0, 0, 1}, allowed_hosts => loopback, allowed_origins => []
+    }).
 
 -doc "Whether the `madoguchi` application env `beam_eval` is `true`.".
 -spec eval_enabled() -> boolean().

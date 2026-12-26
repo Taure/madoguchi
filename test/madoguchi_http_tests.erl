@@ -18,9 +18,35 @@ http_test_() ->
             ?_test(bad_accept_rejected(Port)),
             ?_test(json_accept_allowed(Port)),
             ?_test(unsupported_protocol_version_rejected(Port)),
-            ?_test(supported_protocol_version_allowed(Port))
+            ?_test(supported_protocol_version_allowed(Port)),
+            ?_test(rebound_host_rejected(Port)),
+            ?_test(loopback_hosts_allowed(Port))
         ]
     end}.
+
+hosts_test_() ->
+    {setup,
+        fun() ->
+            {ok, _} = application:ensure_all_started(cowboy),
+            {ok, _} = madoguchi:start_http(server(), #{
+                port => 0, ref => madoguchi_test_wide, ip => {0, 0, 0, 0}
+            }),
+            {ok, _} = madoguchi:start_http(server(), #{
+                port => 0, ref => madoguchi_test_named, allowed_hosts => [~"MCP.example.com"]
+            }),
+            {ranch:get_port(madoguchi_test_wide), ranch:get_port(madoguchi_test_named)}
+        end,
+        fun(_) ->
+            ok = madoguchi:stop_http(madoguchi_test_wide),
+            ok = madoguchi:stop_http(madoguchi_test_named)
+        end,
+        fun({Wide, Named}) ->
+            [
+                ?_assertEqual(200, raw_post(Wide, "mcp.example.com")),
+                ?_assertEqual(200, raw_post(Named, "mcp.example.com")),
+                ?_assertEqual(421, raw_post(Named, "127.0.0.1"))
+            ]
+        end}.
 
 setup() ->
     {ok, _} = application:ensure_all_started(cowboy),
@@ -101,3 +127,29 @@ supported_protocol_version_allowed(Port) ->
     Req = #{~"jsonrpc" => ~"2.0", ~"id" => 9, ~"method" => ~"ping", ~"params" => #{}},
     {Code, _Body} = post(Port, Req, [{"mcp-protocol-version", "2025-06-18"}]),
     ?assertEqual(200, Code).
+
+rebound_host_rejected(Port) ->
+    ?assertEqual(421, raw_post(Port, "evil.example")),
+    ?assertEqual(421, raw_post(Port, "evil.example:" ++ integer_to_list(Port))).
+
+loopback_hosts_allowed(Port) ->
+    ?assertEqual(200, raw_post(Port, "127.0.0.1")),
+    ?assertEqual(200, raw_post(Port, "localhost:" ++ integer_to_list(Port))),
+    ?assertEqual(200, raw_post(Port, "[::1]:" ++ integer_to_list(Port))).
+
+raw_post(Port, Host) ->
+    Body = json:encode(init_req()),
+    {ok, Sock} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(Sock, [
+        "POST /mcp HTTP/1.1\r\nHost: ",
+        Host,
+        "\r\nContent-Type: application/json\r\nContent-Length: ",
+        integer_to_list(iolist_size(Body)),
+        "\r\nConnection: close\r\n\r\n",
+        Body
+    ]),
+    {ok, Status} = gen_tcp:recv(Sock, 12, 5000),
+    ok = gen_tcp:close(Sock),
+    case Status of
+        <<"HTTP/1.1 ", Code:3/binary>> -> binary_to_integer(Code)
+    end.

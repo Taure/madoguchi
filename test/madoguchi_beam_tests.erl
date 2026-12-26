@@ -385,6 +385,7 @@ http_test_() ->
                 port => 0,
                 ref => madoguchi_beam_test_http,
                 ip => {0, 0, 0, 0},
+                allowed_hosts => any,
                 allowed_origins => any
             },
             {ok, _} = madoguchi_beam:start_http(server(madoguchi_beam:tools()), Opts),
@@ -394,9 +395,20 @@ http_test_() ->
             [
                 ?_test(http_node_call(Port)),
                 ?_test(http_browser_origin_rejected(Port)),
+                ?_test(http_rebound_host_rejected(Port)),
                 ?_test(http_bound_to_loopback())
             ]
         end}.
+
+http_rebound_host_rejected(Port) ->
+    {ok, Sock} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(Sock, [
+        "POST /mcp HTTP/1.1\r\nHost: evil.example\r\n",
+        "Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+    ]),
+    {ok, Status} = gen_tcp:recv(Sock, 12, 5000),
+    ok = gen_tcp:close(Sock),
+    ?assertEqual(<<"HTTP/1.1 421">>, Status).
 
 http_bound_to_loopback() ->
     ?assertMatch({{127, 0, 0, 1}, _}, ranch:get_addr(madoguchi_beam_test_http)).

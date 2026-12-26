@@ -30,9 +30,15 @@ listener's protocol options, or the listener closes a quiet stream.
 
 The handler enforces the spec's interop and security MUSTs before dispatching:
 
-- **Origin validation** (DNS-rebinding protection): when an `Origin` header is
-  present it must be allowed. By default only same-host origins are accepted;
-  configure `allowed_origins` to permit others. A rejected origin gets `403`.
+- **Host validation** (DNS-rebinding protection): the `Host` header must
+  name an allowed host (`allowed_hosts`: `loopback`, the default for a route
+  mounted by hand, `any`, or a list). A rebound name such as
+  `evil.example` pointing at `127.0.0.1` gets `421`. This check runs first:
+  under rebinding the `Origin` and `Host` headers name the same attacker
+  host, so comparing them proves nothing.
+- **Origin validation**: when an `Origin` header is present it must be
+  allowed. By default only same-host origins are accepted; configure
+  `allowed_origins` to permit others. A rejected origin gets `403`.
 - **`Accept`**: a POST carrying a JSON-RPC request must accept
   `application/json`; otherwise `406`.
 - **`MCP-Protocol-Version`**: on any request other than `initialize`, a present
@@ -55,7 +61,7 @@ the next report of the same kind, however much later.
 -on_load(counters/0).
 
 -define(LOG_INTERVAL, 10000).
--define(LIMITED, [bad_option, scope_down, origin_rejected, bad_version]).
+-define(LIMITED, [bad_option, scope_down, host_rejected, origin_rejected, bad_version]).
 
 -doc "The handler state: a server definition, or one paired with its listener options.".
 -type state() :: madoguchi:server() | {madoguchi:server(), madoguchi:http_opts()}.
@@ -93,15 +99,34 @@ guarded_post(Req0, Server, Opts) ->
     end.
 
 run_checks(Req, Opts) ->
-    case check_origin(Req, Opts) of
+    case check_host(Req, Opts) of
         ok ->
-            case check_accept(Req) of
-                ok -> check_protocol_version(Req);
-                Error -> Error
+            case check_origin(Req, Opts) of
+                ok ->
+                    case check_accept(Req) of
+                        ok -> check_protocol_version(Req);
+                        Error -> Error
+                    end;
+                Error ->
+                    Error
             end;
         Error ->
             Error
     end.
+
+check_host(Req, Opts) ->
+    Host = lower(cowboy_req:host(Req)),
+    case host_allowed(Host, maps:get(allowed_hosts, Opts, loopback)) of
+        true ->
+            ok;
+        false ->
+            log_limited(host_rejected, warning, #{event => mcp_host_rejected, host => clip(Host)}),
+            {error, 421, ~"Misdirected Request"}
+    end.
+
+host_allowed(_Host, any) -> true;
+host_allowed(Host, loopback) -> lists:member(Host, [~"localhost", ~"127.0.0.1", ~"[::1]", ~"::1"]);
+host_allowed(Host, Allowed) when is_list(Allowed) -> lists:member(Host, [lower(A) || A <- Allowed]).
 
 guarded_get(Req0, Server, Opts, State) ->
     case get_checks(Req0, Opts) of
@@ -110,11 +135,16 @@ guarded_get(Req0, Server, Opts, State) ->
     end.
 
 get_checks(Req, Opts) ->
-    case check_origin(Req, Opts) of
+    case check_host(Req, Opts) of
         ok ->
-            case check_event_stream(Req) of
-                ok -> check_protocol_version(Req);
-                Error -> Error
+            case check_origin(Req, Opts) of
+                ok ->
+                    case check_event_stream(Req) of
+                        ok -> check_protocol_version(Req);
+                        Error -> Error
+                    end;
+                Error ->
+                    Error
             end;
         Error ->
             Error

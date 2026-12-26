@@ -27,5 +27,6 @@ with a new one.
 | [0006](0006-tool-enrichments.md) | Tool enrichments: annotations, structured output, rich content |
 | [0007](0007-protocol-2025-11-25.md) | Target protocol revision 2025-11-25 with version negotiation |
 | [0008](0008-server-notifications.md) | Server-to-client notifications over a GET event stream |
+| [0009](0009-host-allowlist.md) | Host allowlist against DNS rebinding |
 | [0010](0010-protocol-2026-07-28.md) | Protocol revision 2026-07-28 (stateless core) |
 | [0011](0011-beam-introspection-tools.md) | Opt-in BEAM introspection tools |

@@ -55,9 +55,12 @@ A Cowboy listener now answers MCP at `http://localhost:8080/mcp`. Point any MCP
 client at it - Claude Code, Cursor, or gakudan's client.
 
 The listener binds `127.0.0.1` by default so it is reachable only from the local
-machine; pass `ip => {0, 0, 0, 0}` to expose it on all interfaces. It also
-validates the `Origin` header (default `same_host`, configurable via
-`allowed_origins`) and enforces `Accept` and `MCP-Protocol-Version`. See
+machine; pass `ip => {0, 0, 0, 0}` to expose it on all interfaces. It checks the
+`Host` header against `allowed_hosts` (default `loopback` on a loopback bind,
+`any` otherwise; list your host names when you expose it), which stops DNS
+rebinding. It also validates the `Origin` header (default `same_host`,
+configurable via `allowed_origins`) and enforces `Accept` and
+`MCP-Protocol-Version`. See
 [SECURITY.md](../SECURITY.md).
 
 ## Serving it, option 2: stdio (local launch)
@@ -228,13 +231,12 @@ Server = #{name => ~"myapp-dev", version => ~"1.0.0", tools => madoguchi_beam:to
 {ok, _} = madoguchi_beam:start_http(Server, #{port => 4040}).
 ```
 
-It is `madoguchi:start_http/2` with `ip` forced to `127.0.0.1` and
-`allowed_origins` forced to `[]`, whatever you pass. The second one rejects
-every request that carries an `Origin` header, that is every request a
-browser makes, which closes the DNS-rebinding path to these tools.
-Command-line agents send no `Origin` and are not affected. Do not serve these
-tools through plain `madoguchi:start_http/2`: its default `same_host` origin
-check does not stop DNS rebinding.
+It is `madoguchi:start_http/2` with `ip` forced to `127.0.0.1`,
+`allowed_hosts` forced to `loopback` and `allowed_origins` forced to `[]`,
+whatever you pass. The Host check refuses a DNS-rebound request, and the
+empty origin list rejects every request that carries an `Origin` header,
+that is every request a browser makes. Command-line agents send no `Origin`
+and are not affected.
 
 Point Claude Code at the node with a `.mcp.json` in your project:
 

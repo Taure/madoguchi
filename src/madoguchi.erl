@@ -55,6 +55,7 @@ restart refetches the tool list.
     path => iodata(),
     ref => ranch:ref(),
     allowed_origins => same_host | any | [binary()],
+    allowed_hosts => loopback | any | [binary()],
     keepalive => pos_integer(),
     max_streams => pos_integer(),
     max_streams_per_peer => pos_integer(),
@@ -98,8 +99,13 @@ Start a Cowboy listener serving the MCP endpoint. Options:
   all interfaces.
 - `path` (default `"/mcp"`)
 - `ref` (listener name, default `madoguchi_http`)
-- `allowed_origins` (default `same_host`) - DNS-rebinding protection for the
-  `Origin` header; `same_host`, `any`, or an explicit list of allowed origins.
+- `allowed_origins` (default `same_host`) - checks a browser's `Origin`
+  header; `same_host`, `any`, or an explicit list of allowed origins.
+- `allowed_hosts` - DNS-rebinding protection: the `Host` header must name one
+  of these, or the request gets `421`. `loopback` (`localhost`, `127.0.0.1`,
+  `[::1]`), `any`, or an explicit list of host names (no port). Defaults to
+  `loopback` when `ip` is a loopback address and `any` otherwise; a server
+  exposed on a network should list the names it is reached by.
 - `keepalive` (default `25000`, at least `1000`) - milliseconds between
   keepalive comments on an idle notification stream.
 - `max_streams` (default `100`) - notification streams one group may hold open
@@ -129,12 +135,18 @@ serve(Server, Opts) ->
     Ip = maps:get(ip, Opts, {127, 0, 0, 1}),
     Path = maps:get(path, Opts, "/mcp"),
     Ref = maps:get(ref, Opts, madoguchi_http),
-    Dispatch = cowboy_router:compile([{'_', [{Path, madoguchi_http_handler, {Server, Opts}}]}]),
+    Hosts = maps:get(allowed_hosts, Opts, default_hosts(Ip)),
+    State = {Server, Opts#{allowed_hosts => Hosts}},
+    Dispatch = cowboy_router:compile([{'_', [{Path, madoguchi_http_handler, State}]}]),
     cowboy:start_clear(
         Ref,
         [{port, Port}, {ip, Ip}],
         #{env => #{dispatch => Dispatch}, reset_idle_timeout_on_send => true}
     ).
+
+default_hosts({127, _, _, _}) -> loopback;
+default_hosts({0, 0, 0, 0, 0, 0, 0, 1}) -> loopback;
+default_hosts(_Ip) -> any.
 
 -doc "Stop a listener started by `start_http/1,2`.".
 -spec stop_http(ranch:ref()) -> ok | {error, not_found}.
